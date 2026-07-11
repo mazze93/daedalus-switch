@@ -50,7 +50,7 @@ For each context, create a corresponding Focus mode:
 **Safari**: Preferences → Profiles (Safari uses iCloud sync; no true profile separation)
 
 **Chrome**: Settings → Profiles → Add profile
-- Create: "daedalus-professional", "personal-profile", "creator-workspace", etc.
+- Create: "daedalus-professional", "personal-workspace", "creator-workspace", etc.
 - Sync each with separate Google account or local storage
 
 #### Create SSH Keys Per Context
@@ -75,7 +75,7 @@ ssh-keygen -t ed25519 -C "organizer" -f ~/.ssh/id_rsa_community
 
 ```bash
 # Copy from mcp-work (if building from project)
-cp -r /Users/daedalus/mcp-work/code/daedalus ~/.daedalus
+git clone https://github.com/mazze93/daedalus ~/.daedalus
 
 # OR: Clone if using git
 git clone https://github.com/secure-pride/daedalus.git ~/.daedalus

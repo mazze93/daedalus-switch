@@ -18,9 +18,6 @@ DAEDALUS is an operational context-switching system for multi-identity workflows
 - [Command Reference](#command-reference)
 - [Security Model](#security-model)
 
-## GitHub social preview
-Upload `.github/social-preview.png` in repository `Settings -> General -> Social preview` to use the branded card on link shares.
-
 ## What DAEDALUS Solves
 
 Managing multiple legitimate identities with genuinely different security/privacy requirements is **cognitively expensive and error-prone**:
@@ -34,7 +31,7 @@ Managing multiple legitimate identities with genuinely different security/privac
 
 ```bash
 daedalus switch daedalus    # Security professional mode
-daedalus switch personal        # personal mode
+daedalus switch personal    # Personal mode
 daedalus switch creator     # Creative work mode
 daedalus switch organizer   # Community leadership mode
 ```
@@ -61,7 +58,7 @@ daedalus switch organizer   # Community leadership mode
 1. **Copy DAEDALUS to your home directory**:
    ```bash
    # If building from the project:
-   cp -r /Users/daedalus/mcp-work/code/daedalus ~/.daedalus
+   git clone https://github.com/mazze93/daedalus ~/.daedalus
    ```
 
 2. **Create directories**:
@@ -285,7 +282,7 @@ daedalus emergency-kill
 │   └── _emergency_kill.sh    # Full reset protocol
 ├── config/
 │   ├── daedalus.yaml         # Security professional context
-│   ├── personal.yaml             # personal context
+│   ├── personal.yaml             # Personal context
 │   ├── creator.yaml          # Creative work context
 │   └── organizer.yaml        # Community leadership context
 ├── lib/
@@ -533,7 +530,7 @@ Feel free to improve DAEDALUS! Test thoroughly before committing changes.
 
 ## License
 
-DAEDALUS is part of the Secure Pride initiative.  
+[Apache-2.0](LICENSE). DAEDALUS is part of the Secure Pride initiative.  
 Privacy-first, open-source, built for protecting marginalized communities.  
 
 ---

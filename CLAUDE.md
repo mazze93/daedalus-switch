@@ -12,7 +12,7 @@ and filesystem visibility across multiple legitimate identities. Privacy-first, 
 | Context | Purpose |
 |---------|---------|
 | `daedalus` | Security professional |
-| `personal` | personal |
+| `personal` | Personal |
 | `creator` | Creative work |
 | `organizer` | Community leadership |
 
