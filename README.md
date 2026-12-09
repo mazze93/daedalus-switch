@@ -77,7 +77,31 @@ requires a tunnel and there isn't one, it refuses (exit 3). The command's own ex
 is passed through.
 
 This is the shape an agent wants: a wardrobe of scoped identities it can put on for one
-command and take off, with the same guards a human gets.
+command and take off, with the same guards a human gets. Which is exactly why every
+context must also say **who may put it on**.
+
+## Who may wear a context
+
+daedalus cannot tell an agent from a person: both run as the same Unix user. So
+`[agent] policy` states what must be *shown*, not who is asking. A touch on a FIDO
+hardware key is something only a person at the machine can produce. The key refuses
+to sign without one.
+
+| `policy` | `switch` | `run` |
+|---|---|---|
+| `allow` | no proof | no proof: any caller, agents included |
+| `touch` | key touch | key touch |
+| `deny` | key touch | refused: never worn by a single process |
+| `aegis` | key touch | refused until [praxis-aegis] grants exist |
+
+`touch`, `deny` and `aegis` need `touch_key`, the path to an `sk-` key handle
+(`ssh-keygen -t ed25519-sk`). Before signing, the `.pub` must name an `sk-` key type,
+because an ordinary key signs silently. `/usr/bin/ssh-keygen` (absolute path) signs a
+statement naming the door and the context. `seal` is never gated. `daedalus plan` shows
+the admission as step 0, and the journal records the policy (never the key) on every
+`RUN`, `RUN_REFUSED`, `SWITCH_BEGIN` and `SWITCH_REFUSED`.
+
+[praxis-aegis]: https://github.com/mazze93/praxis-aegis
 
 ## Install
 
@@ -122,12 +146,13 @@ Exit codes: `0` ok · `1` degraded, drift or audit failure · `2` usage or confi
 
 ## Context reference
 
-Every key is optional except `name` and `network.require_tunnel`. Unknown keys are
-errors, so a typo cannot quietly switch a guard off.
+Every key is optional except `name`, `network.require_tunnel` and `agent.policy`. Unknown
+keys are errors, so a typo cannot quietly switch a guard off.
 
 | Section | Keys | Notes |
 |---|---|---|
 | top level | `name`, `description` | `name` must equal the file name |
+| `[agent]` | `policy = "allow" \| "touch" \| "deny" \| "aegis"`, `touch_key` | no default; see "Who may wear a context" |
 | `[network]` | `require_tunnel`, `connect`, `disconnect`, `verify = { argv, expect }` | commands are argv arrays, never shell strings |
 | `[ssh]` | `keys` | agent is emptied, then only these load; `[]` means "no identity" |
 | `[git]` | `name`, `email`, `signing_key` | applied via env, never the global git config |
@@ -150,12 +175,19 @@ Stated plainly, because a privacy tool that overclaims is worse than none:
   or an app that binds to a physical interface.
 - **The journal cannot detect truncation of its end** without an external anchor;
   `daedalus check` prints the head hash so you can keep one elsewhere.
+- **The agent policy binds only callers that go through daedalus.** A process running
+  as you can edit its context file, or use a key file directly with `ssh -i`. The
+  boundary that survives this is hardware: make the context's own ssh and signing keys
+  `sk-` keys too, so every push and signature needs a touch whatever the caller. Keep
+  agents from editing `~/.config/daedalus-switch/` (e.g. Claude Code `deny` rules).
+- **A key minted with `-O no-touch-required` signs without a touch**, and its `.pub`
+  does not say so. Don't use one as a `touch_key`.
 - **macOS only.** It uses `route`, `chflags`, `osascript`, `shortcuts` and `pmset`.
 
 ## Development
 
 ```
-cargo test             # 24 tests; no test touches the machine
+cargo test             # 32 tests; no test touches the machine
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 ```

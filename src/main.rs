@@ -45,7 +45,9 @@ usage:
   daedalus run <context> -- <command> [args…]
                              wear a context for one process: its env, git identity
                              and ssh keys only (no shared agent). Changes nothing
-                             global; refuses if the context's tunnel is not up.
+                             global; refuses if the context's tunnel is not up,
+                             or if its [agent] policy is deny/aegis or wants a
+                             hardware-key touch that does not come.
   daedalus status            show the active context and re-verify it right now
   daedalus check             audit config, permissions, ssh keys and the journal
   daedalus log [n]           show the last n journal records (default 20)
@@ -54,7 +56,7 @@ usage:
                              the clipboard, sleep the display. The VPN stays up.
 
 config: $DAEDALUS_HOME, else $XDG_CONFIG_HOME/daedalus-switch, else ~/.config/daedalus-switch
-exit:   0 ok · 1 degraded, drift or audit failure · 2 usage or config error · 3 sealed
+exit:   0 ok · 1 degraded, drift or audit failure · 2 usage or config error · 3 sealed or refused
 ";
 
 /// Generous: a VPN client may block while it negotiates.
@@ -173,9 +175,19 @@ fn switch(layout: &Layout, host: &mut Host, name: &str) -> Result<ExitCode> {
     let catalog = Catalog::load(layout)?;
     let before = state::load(host, &layout.state_file())?;
     let plan = plan::plan_switch(&catalog, layout, before.active(), name)?;
+    let policy = catalog.get(name)?.agent.policy.as_str();
     let mut journal = Journal::open(host, layout.journal_file()).map_err(Error::Journal)?;
 
-    journal.record(host, "SWITCH_BEGIN", Some(name), &format!("from={}", plan.from.as_deref().unwrap_or("-")));
+    // Before any step: a refused switch changes nothing, not even the state file.
+    if let Err(reason) = admit(host, &plan.admission, name) {
+        journal.record(host, "SWITCH_REFUSED", Some(name), &format!("policy={policy}"));
+        print_journal_errors(&journal);
+        eprintln!("× refusing to switch to {name}: {reason}");
+        return Ok(ExitCode::from(EXIT_SEALED));
+    }
+
+    let from = plan.from.as_deref().unwrap_or("-");
+    journal.record(host, "SWITCH_BEGIN", Some(name), &format!("from={from} policy={policy}"));
     println!("switch {} → {name}", plan.from.as_deref().unwrap_or("(none)"));
     let report = engine::execute(&plan, host, &mut journal, &mut print_progress);
 
@@ -211,11 +223,18 @@ fn run_as(layout: &Layout, host: &mut Host, name: &str, argv: &[String]) -> Resu
     let program =
         std::path::Path::new(&argv[0]).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
 
+    // Cheapest and least interactive first: a policy refusal runs nothing, and nobody is
+    // asked to touch a key for a run that the tunnel check would refuse anyway.
     let refusal = match state::load(host, &layout.state_file())? {
         State::Sealed { .. } => Some("the machine is sealed".to_string()),
-        State::Idle | State::Active { .. } => {
-            plan.preconditions.iter().find_map(|check| engine::check_holds(check, host).err())
-        }
+        State::Idle | State::Active { .. } => match &plan.admission {
+            plan::Admission::Refused(reason) => Some(reason.clone()),
+            admission => plan
+                .preconditions
+                .iter()
+                .find_map(|check| engine::check_holds(check, host).err())
+                .or_else(|| admit(host, admission, name).err()),
+        },
     };
 
     {
@@ -223,7 +242,7 @@ fn run_as(layout: &Layout, host: &mut Host, name: &str, argv: &[String]) -> Resu
         let _lock = acquire_lock(layout)?;
         let mut journal = Journal::open(host, layout.journal_file()).map_err(Error::Journal)?;
         let event = if refusal.is_some() { "RUN_REFUSED" } else { "RUN" };
-        journal.record(host, event, Some(name), &format!("program={program}"));
+        journal.record(host, event, Some(name), &format!("program={program} policy={}", plan.policy.as_str()));
         print_journal_errors(&journal);
     }
 
@@ -367,8 +386,17 @@ fn log_verify(layout: &Layout, host: &mut Host) -> Result<ExitCode> {
     }
 }
 
+/// Prompt only when a person is being asked for something, then prove it.
+fn admit(host: &mut Host, admission: &plan::Admission, name: &str) -> std::result::Result<(), String> {
+    if let plan::Admission::Touch { key, .. } = admission {
+        eprintln!("→ touch the security key ({}) to wear {name}", key.display());
+    }
+    engine::prove(admission, host)
+}
+
 fn print_plan(plan: &Plan) {
     println!("plan {} → {}", plan.from.as_deref().unwrap_or("(none)"), plan.to.as_deref().unwrap_or("(sealed)"));
+    println!(" 0. admit   {}", plan.admission.describe());
     for (index, step) in plan.steps.iter().enumerate() {
         let tier = match step.tier {
             Tier::Guard => "guard",

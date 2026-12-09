@@ -39,10 +39,14 @@ Functional core, one imperative door:
   default by design.
 - `plan.rs` — pure. `plan_switch(catalog, layout, from, to)` → ordered `Step`s, each with a `Tier`
   (`Guard`/`Comfort`), `Effect`s and `Check`s. `plan_seal`, `plan_run`, `identity_env` too. **Step
-  order is the security argument and lives only here** (module doc explains it).
+  order is the security argument and lives only here** (module doc explains it). Every plan carries
+  an `Admission` (`admission(ctx, layout, Door)`) derived from `[agent] policy`, the gate before
+  step 1. The policy × door table is in `config.rs`. `seal` is always `Open`.
 - `engine.rs` — the only place a plan becomes effects. Effects stop at first failure; checks retry up to
   `attempts`. Guard failure → `contain()` (ssh-add -D) and every later step is `Skipped`. Never rolls
-  back. Journals every outcome before the next step.
+  back. Journals every outcome before the next step. `prove(admission)` checks the touch key's
+  `.pub` is `sk-`, then has `/usr/bin/ssh-keygen -Y sign` sign over stdin. A refused admission runs
+  nothing, and `main.rs` stops before any step or state write.
 - `system.rs` — `System` trait: exec / read / atomic write / append / now / pause. `Host` is real;
   `fake::Fake` (tests) scripts per-argv answer queues and records calls. New side effects must go
   through this trait or they are untestable.
@@ -60,6 +64,11 @@ Exit codes: 0 ok · 1 degraded/drift/audit · 2 usage/config · 3 sealed/refused
   AppleScript go through `sh_quote` / `applescript_string`.
 - A new step type needs: a `StepId`, a tier decision with its reason, placement in `plan_switch` order,
   and a test in `engine.rs` showing its failure behavior.
+- `[agent] policy` has no default, like `require_tunnel`. It is a *presence* requirement, not caller
+  detection: daedalus cannot tell an agent from mazze. Don't add "is this an agent?" heuristics (TTY,
+  env vars). Same-UID callers can fake them, and a gate that looks real but isn't is worse than none.
+  Phases 2–4 (praxis-aegis backend, real T3 approval, seal revokes aegis sessions) are in
+  `docs/journal/LEDGER.md`.
 - Be honest in docs about limits (README "What it does not protect against"); don't describe cosmetic
   measures (e.g. `chflags hidden`) as isolation.
 - Design ledger for the Dec 2026 rewrite: `docs/journal/LEDGER.md`.

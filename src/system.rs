@@ -39,6 +39,8 @@ impl Output {
 
 pub trait System {
     fn exec(&mut self, argv: &[String]) -> io::Result<Output>;
+    /// As `exec`, with `input` on stdin instead of the terminal.
+    fn exec_input(&mut self, argv: &[String], input: &[u8]) -> io::Result<Output>;
     fn read_file(&mut self, path: &Path) -> io::Result<Option<String>>;
     /// Atomic replace: readers see the old file or the new one, never half of either.
     fn write_file(&mut self, path: &Path, contents: &str, mode: u32) -> io::Result<()>;
@@ -60,33 +62,12 @@ impl Host {
 
 impl System for Host {
     fn exec(&mut self, argv: &[String]) -> io::Result<Output> {
-        let (program, args) =
-            argv.split_first().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "empty argv"))?;
         // stdin is inherited so ssh-add can ask for a passphrase on the terminal.
-        let mut child = Command::new(program)
-            .args(args)
-            .stdin(Stdio::inherit())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        let stdout = child.stdout.take().map(|pipe| thread::spawn(move || drain(pipe)));
-        let stderr = child.stderr.take().map(|pipe| thread::spawn(move || drain(pipe)));
+        self.spawn(argv, None)
+    }
 
-        let deadline = Instant::now() + self.timeout;
-        let status = loop {
-            if let Some(status) = child.try_wait()? {
-                break status.code();
-            }
-            if Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-            thread::sleep(Duration::from_millis(25));
-        };
-        let collect =
-            |handle: Option<thread::JoinHandle<String>>| handle.and_then(|h| h.join().ok()).unwrap_or_default();
-        Ok(Output { status, stdout: collect(stdout), stderr: collect(stderr) })
+    fn exec_input(&mut self, argv: &[String], input: &[u8]) -> io::Result<Output> {
+        self.spawn(argv, Some(input.to_vec()))
     }
 
     fn read_file(&mut self, path: &Path) -> io::Result<Option<String>> {
@@ -132,6 +113,45 @@ impl System for Host {
     }
 }
 
+impl Host {
+    fn spawn(&self, argv: &[String], input: Option<Vec<u8>>) -> io::Result<Output> {
+        let (program, args) =
+            argv.split_first().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "empty argv"))?;
+        let stdin = if input.is_some() { Stdio::piped() } else { Stdio::inherit() };
+        let mut child =
+            Command::new(program).args(args).stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        // Fed from a thread and closed when done, so a child that reads slowly cannot
+        // deadlock against us draining its output.
+        let feeder = match (child.stdin.take(), input) {
+            (Some(mut pipe), Some(bytes)) => Some(thread::spawn(move || {
+                let _ = pipe.write_all(&bytes);
+            })),
+            _ => None,
+        };
+        let stdout = child.stdout.take().map(|pipe| thread::spawn(move || drain(pipe)));
+        let stderr = child.stderr.take().map(|pipe| thread::spawn(move || drain(pipe)));
+
+        let deadline = Instant::now() + self.timeout;
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status.code();
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            thread::sleep(Duration::from_millis(25));
+        };
+        let collect =
+            |handle: Option<thread::JoinHandle<String>>| handle.and_then(|h| h.join().ok()).unwrap_or_default();
+        if let Some(feeder) = feeder {
+            let _ = feeder.join();
+        }
+        Ok(Output { status, stdout: collect(stdout), stderr: collect(stderr) })
+    }
+}
+
 fn drain(mut pipe: impl Read) -> String {
     let mut bytes = Vec::new();
     let _ = pipe.read_to_end(&mut bytes);
@@ -150,6 +170,8 @@ pub mod fake {
     #[derive(Default)]
     pub struct Fake {
         pub calls: Vec<Vec<String>>,
+        /// stdin given to each `exec_input` call, by index into `calls`.
+        pub inputs: BTreeMap<usize, Vec<u8>>,
         pub files: BTreeMap<PathBuf, String>,
         pub pauses: u32,
         pub clock: u64,
@@ -191,6 +213,11 @@ pub mod fake {
                 if queue.len() > 1 { queue.pop_front().expect("non-empty") } else { queue[0].clone() }
             });
             Ok(answer.unwrap_or(Output { status: Some(0), ..Output::default() }))
+        }
+
+        fn exec_input(&mut self, argv: &[String], input: &[u8]) -> io::Result<Output> {
+            self.inputs.insert(self.calls.len(), input.to_vec());
+            self.exec(argv)
         }
 
         fn read_file(&mut self, path: &Path) -> io::Result<Option<String>> {

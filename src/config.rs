@@ -22,6 +22,8 @@ pub struct Context {
     #[serde(default)]
     pub description: String,
     pub network: Network,
+    /// Required, no default: who may put this identity on.
+    pub agent: Agent,
     #[serde(default)]
     pub ssh: Option<Ssh>,
     #[serde(default)]
@@ -61,6 +63,50 @@ pub struct Network {
 pub struct Probe {
     pub argv: Argv,
     pub expect: String,
+}
+
+/// Who may put this identity on, as `switch` (the machine) or `run` (one process).
+///
+/// daedalus cannot tell an agent from a person: both are the same Unix user. So the
+/// policy is stated as what must be *shown*, not who is asking. A touch on a hardware
+/// key is something only a person at the machine can produce.
+///
+/// | policy  | `switch`        | `run`                                    |
+/// |---------|-----------------|------------------------------------------|
+/// | allow   | no proof        | no proof — any caller, agents included   |
+/// | touch   | key touch       | key touch                                |
+/// | deny    | key touch       | refused: never worn by a single process  |
+/// | aegis   | key touch       | refused until praxis-aegis grants exist  |
+///
+/// `seal` is never gated: the panic button must always work.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Agent {
+    pub policy: AgentPolicy,
+    /// A FIDO (`sk-`) private key handle; its `.pub` sits beside it. Required by every
+    /// policy except `allow`.
+    #[serde(default)]
+    pub touch_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentPolicy {
+    Allow,
+    Touch,
+    Deny,
+    Aegis,
+}
+
+impl AgentPolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AgentPolicy::Allow => "allow",
+            AgentPolicy::Touch => "touch",
+            AgentPolicy::Deny => "deny",
+            AgentPolicy::Aegis => "aegis",
+        }
+    }
 }
 
 /// Present = daedalus owns the ssh-agent for this context: the agent is emptied and only
@@ -237,6 +283,17 @@ fn validate(ctx: &Context, stem: &str) -> Vec<String> {
         }
     }
 
+    match (ctx.agent.policy, &ctx.agent.touch_key) {
+        (AgentPolicy::Allow, Some(_)) => {
+            problems.push("agent.touch_key only applies when agent.policy is touch, deny or aegis".into())
+        }
+        (AgentPolicy::Allow, None) => {}
+        (policy, None) => {
+            problems.push(format!("agent.policy = {:?} needs agent.touch_key (a hardware sk- key)", policy.as_str()))
+        }
+        (_, Some(key)) => check_path(&mut problems, "agent.touch_key", key),
+    }
+
     if let Some(ssh) = &ctx.ssh {
         for key in &ssh.keys {
             check_path(&mut problems, "ssh.keys", key);
@@ -354,7 +411,7 @@ mod tests {
         }
     }
 
-    const MINIMAL: &str = "name = \"home\"\n[network]\nrequire_tunnel = false\n";
+    const MINIMAL: &str = "name = \"home\"\n[agent]\npolicy = \"allow\"\n[network]\nrequire_tunnel = false\n";
 
     #[test]
     fn minimal_context_loads() {
@@ -382,7 +439,8 @@ mod tests {
 
     #[test]
     fn tunnel_requires_connect_command() {
-        let p = problems(&[("home", "name = \"home\"\n[network]\nrequire_tunnel = true\n")]);
+        let p =
+            problems(&[("home", "name = \"home\"\n[agent]\npolicy = \"allow\"\n[network]\nrequire_tunnel = true\n")]);
         assert!(p.iter().any(|x| x.contains("needs network.connect")), "{p:?}");
     }
 
@@ -390,6 +448,8 @@ mod tests {
     fn env_keys_urls_and_paths_are_checked() {
         let text = r#"
 name = "home"
+[agent]
+policy = "allow"
 [network]
 require_tunnel = false
 [env]
@@ -410,9 +470,33 @@ private = ["relative/dir", "~/../escape"]
 
     #[test]
     fn private_directories_cannot_be_shared() {
-        let a = "name = \"a\"\n[network]\nrequire_tunnel = false\n[filesystem]\nprivate = [\"~/Shared\"]\n";
-        let b = "name = \"b\"\n[network]\nrequire_tunnel = false\n[filesystem]\nprivate = [\"~/Shared\"]\n";
-        let p = problems(&[("a", a), ("b", b)]);
+        let shared =
+            "[agent]\npolicy = \"allow\"\n[network]\nrequire_tunnel = false\n[filesystem]\nprivate = [\"~/Shared\"]\n";
+        let a = format!("name = \"a\"\n{shared}");
+        let b = format!("name = \"b\"\n{shared}");
+        let p = problems(&[("a", &a), ("b", &b)]);
         assert!(p.iter().any(|x| x.contains("claimed by both a and b")), "{p:?}");
+    }
+
+    #[test]
+    fn agent_policy_has_no_default() {
+        let p = problems(&[("home", "name = \"home\"\n[network]\nrequire_tunnel = false\n")]);
+        assert!(p[0].contains("agent"), "{p:?}");
+    }
+
+    #[test]
+    fn gated_policies_need_a_touch_key_and_allow_takes_none() {
+        let with = |policy: &str, key: &str| {
+            format!("name = \"home\"\n[agent]\npolicy = \"{policy}\"\n{key}[network]\nrequire_tunnel = false\n")
+        };
+        for policy in ["touch", "deny", "aegis"] {
+            let p = problems(&[("home", &with(policy, ""))]);
+            assert!(p.iter().any(|x| x.contains("needs agent.touch_key")), "{policy}: {p:?}");
+            assert!(load(&[("home", &with(policy, "touch_key = \"~/.ssh/id_sk\"\n"))]).is_ok(), "{policy}");
+        }
+        let p = problems(&[("home", &with("allow", "touch_key = \"~/.ssh/id_sk\"\n"))]);
+        assert!(p.iter().any(|x| x.contains("only applies")), "{p:?}");
+        let p = problems(&[("home", &with("sometimes", ""))]);
+        assert!(p[0].contains("sometimes"), "unknown policies are rejected: {p:?}");
     }
 }

@@ -4,6 +4,15 @@
 name = "work"
 description = "client security work"
 
+[agent]
+# No default on purpose: say who may put this identity on. "touch" means a person at the
+# machine, proven by a FIDO key that will not sign without a physical touch. Make one with
+#   ssh-keygen -t ed25519-sk -f ~/.ssh/id_ed25519_sk
+# Other values: "allow" (anyone, agents included), "deny" (switch with a touch; never
+# `run`), "aegis" (switch with a touch; `run` refused until praxis-aegis grants exist).
+policy = "touch"
+touch_key = "~/.ssh/id_ed25519_sk"
+
 [network]
 # No default on purpose: say whether this identity may ever touch the open internet.
 require_tunnel = true

@@ -17,7 +17,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use crate::config::{Argv, BrowserApp, Catalog, Context};
+use crate::config::{AgentPolicy, Argv, BrowserApp, Catalog, Context};
 use crate::error::Result;
 use crate::paths::Layout;
 
@@ -107,7 +107,73 @@ pub struct Step {
 pub struct Plan {
     pub from: Option<String>,
     pub to: Option<String>,
+    /// What must be shown before the first step runs. Part of the plan, so `daedalus plan`
+    /// prints it and nothing decides it later.
+    pub admission: Admission,
     pub steps: Vec<Step>,
+}
+
+/// Which way an identity is being put on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Door {
+    Switch,
+    Run,
+}
+
+impl Door {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Door::Switch => "switch",
+            Door::Run => "run",
+        }
+    }
+}
+
+/// The gate in front of a context, derived from `[agent] policy` (table in `config.rs`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Admission {
+    Open,
+    /// A hardware key must sign `message`; the key refuses without a physical touch.
+    Touch {
+        key: PathBuf,
+        message: String,
+    },
+    Refused(String),
+}
+
+/// Pure: the policy decides, the engine only proves. A refusal never runs anything.
+pub fn admission(ctx: &Context, layout: &Layout, door: Door) -> Admission {
+    let touch = || match &ctx.agent.touch_key {
+        Some(key) => Admission::Touch {
+            key: layout.expand(key),
+            message: format!("daedalus-switch presence: {} {}", door.as_str(), ctx.name),
+        },
+        // Unreachable for a validated catalog; refuse rather than open if it ever is.
+        None => Admission::Refused(format!("agent.policy = {} has no touch_key", ctx.agent.policy.as_str())),
+    };
+    match (ctx.agent.policy, door) {
+        (AgentPolicy::Allow, _) => Admission::Open,
+        (AgentPolicy::Touch, _) | (AgentPolicy::Deny | AgentPolicy::Aegis, Door::Switch) => touch(),
+        (AgentPolicy::Deny, Door::Run) => Admission::Refused(format!(
+            "agent.policy = deny: {} is never worn by a single process; `daedalus switch {}` instead",
+            ctx.name, ctx.name
+        )),
+        (AgentPolicy::Aegis, Door::Run) => Admission::Refused(
+            "agent.policy = aegis: praxis-aegis grants are not implemented yet, so nothing can be granted".into(),
+        ),
+    }
+}
+
+impl Admission {
+    pub fn describe(&self) -> String {
+        match self {
+            Admission::Open => "open: no proof of presence required".into(),
+            Admission::Touch { key, .. } => {
+                format!("touch: {} must sign (hardware key, physical touch)", key.display())
+            }
+            Admission::Refused(reason) => format!("refused: {reason}"),
+        }
+    }
 }
 
 impl Step {
@@ -218,7 +284,12 @@ pub fn plan_switch(catalog: &Catalog, layout: &Layout, from: Option<&str>, to: &
         ));
     }
 
-    Ok(Plan { from: origin.map(|o| o.name.clone()), to: Some(target.name.clone()), steps })
+    Ok(Plan {
+        from: origin.map(|o| o.name.clone()),
+        to: Some(target.name.clone()),
+        admission: admission(target, layout, Door::Switch),
+        steps,
+    })
 }
 
 /// The panic button. Every step is attempted regardless of the others, and the network
@@ -235,6 +306,8 @@ pub fn plan_seal(active: Option<String>) -> Plan {
     Plan {
         from: active,
         to: None,
+        // Never gated: a panic button that asks for a key is not a panic button.
+        admission: Admission::Open,
         steps: vec![
             ssh_flush(StepId::SealSsh, Tier::Comfort),
             Step::new(
@@ -353,6 +426,8 @@ fn hook_effects(hooks: &[Argv], context: &str, layout: &Layout) -> Vec<Effect> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunPlan {
     pub context: String,
+    pub policy: AgentPolicy,
+    pub admission: Admission,
     pub preconditions: Vec<Check>,
     pub set: BTreeMap<String, String>,
     pub unset: Vec<String>,
@@ -380,7 +455,14 @@ pub fn plan_run(catalog: &Catalog, layout: &Layout, name: &str) -> Result<RunPla
         }
         set.insert("GIT_SSH_COMMAND".into(), command);
     }
-    Ok(RunPlan { context: ctx.name.clone(), preconditions, set, unset })
+    Ok(RunPlan {
+        context: ctx.name.clone(),
+        policy: ctx.agent.policy,
+        admission: admission(ctx, layout, Door::Run),
+        preconditions,
+        set,
+        unset,
+    })
 }
 
 /// The variables that make a process *be* a context: its marker, its env, its git
@@ -471,6 +553,9 @@ pub(crate) mod tests {
     pub const WORK: &str = r#"
 name = "work"
 description = "security work"
+[agent]
+policy = "touch"
+touch_key = "~/.ssh/id_ed25519_sk"
 [network]
 require_tunnel = true
 connect = ["vpn", "up", "work"]
@@ -494,6 +579,8 @@ on_leave = [["snapshot", "{context}", "{home}/x"]]
 
     pub const HOME: &str = r#"
 name = "home"
+[agent]
+policy = "allow"
 [network]
 require_tunnel = false
 disconnect = ["vpn", "down"]
@@ -609,6 +696,32 @@ private = ["~/Contexts/home"]
         assert!(plan.preconditions.is_empty());
         assert!(plan.unset.is_empty());
         assert!(!plan.set.contains_key("GIT_SSH_COMMAND"));
+    }
+
+    #[test]
+    fn admission_follows_policy_and_door() {
+        let base = catalog().get("work").unwrap().clone();
+        let with = |policy| Context { agent: crate::config::Agent { policy, ..base.agent.clone() }, ..base.clone() };
+        let touch = Admission::Touch {
+            key: PathBuf::from("/u/.ssh/id_ed25519_sk"),
+            message: "daedalus-switch presence: run work".into(),
+        };
+
+        assert_eq!(admission(&with(AgentPolicy::Touch), &layout(), Door::Run), touch);
+        for policy in [AgentPolicy::Deny, AgentPolicy::Aegis] {
+            assert!(matches!(admission(&with(policy), &layout(), Door::Switch), Admission::Touch { .. }));
+            assert!(matches!(admission(&with(policy), &layout(), Door::Run), Admission::Refused(_)));
+        }
+        let home = catalog().get("home").unwrap().clone();
+        assert_eq!(admission(&home, &layout(), Door::Run), Admission::Open);
+    }
+
+    #[test]
+    fn plans_carry_their_admission_and_seal_is_never_gated() {
+        let plan = plan_switch(&catalog(), &layout(), None, "work").unwrap();
+        assert!(matches!(plan.admission, Admission::Touch { .. }));
+        assert_eq!(plan_run(&catalog(), &layout(), "home").unwrap().admission, Admission::Open);
+        assert_eq!(plan_seal(Some("work".into())).admission, Admission::Open);
     }
 
     #[test]

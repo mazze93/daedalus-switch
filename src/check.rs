@@ -38,6 +38,13 @@ pub fn run(layout: &Layout) -> Vec<Finding> {
                     findings
                         .push(warn(format!("{}: require_tunnel = false, so its network is not verified", ctx.name)));
                 }
+                match &ctx.agent.touch_key {
+                    None => findings.push(warn(format!(
+                        "{}: agent.policy = allow, so any process as this user, agents included, can wear it",
+                        ctx.name
+                    ))),
+                    Some(key) => touch_key(&mut findings, &ctx.name, &layout.expand(key)),
+                }
                 for key in ctx.ssh.iter().flat_map(|ssh| &ssh.keys) {
                     let path = layout.expand(key);
                     match fs::metadata(&path) {
@@ -93,6 +100,24 @@ fn private_dir(findings: &mut Vec<Finding>, path: &Path, label: &str) {
         ))),
         Ok(_) => findings.push(pass(format!("{label} {} is private", path.display()))),
         Err(_) => findings.push(fail(format!("{label} {} is missing; run `daedalus init`", path.display()))),
+    }
+}
+
+/// The same test `engine::prove` applies before signing, done here without signing.
+fn touch_key(findings: &mut Vec<Finding>, context: &str, key: &Path) {
+    let public = format!("{}.pub", key.display());
+    match fs::read_to_string(&public) {
+        Ok(text) if text.split_whitespace().next().is_some_and(|kind| kind.starts_with("sk-")) => {
+            findings.push(pass(format!("{context}: touch key {} is a hardware (sk-) key", key.display())))
+        }
+        Ok(_) => findings.push(fail(format!(
+            "{context}: touch key {} is not an sk- key; its admission will always refuse",
+            key.display()
+        ))),
+        Err(_) => findings.push(fail(format!("{context}: touch key {public} does not exist"))),
+    }
+    if !key.exists() {
+        findings.push(fail(format!("{context}: touch key handle {} does not exist", key.display())));
     }
 }
 

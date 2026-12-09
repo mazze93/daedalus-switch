@@ -4,6 +4,10 @@
 name = "home"
 description = "everyday, direct connection"
 
+[agent]
+# Low stakes: any process may wear it, agents included. `daedalus check` says so out loud.
+policy = "allow"
+
 [network]
 require_tunnel = false
 disconnect = ["protonvpn", "disconnect"]
