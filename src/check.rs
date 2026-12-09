@@ -106,21 +106,25 @@ fn private_dir(findings: &mut Vec<Finding>, path: &Path, label: &str) {
     }
 }
 
-/// The same test `engine::prove` applies before signing, done here without signing.
+/// The same key-type test `engine::prove` applies before signing, done here without signing.
+/// It reads the key file's own header, never the `.pub` beside it (a `.pub` is a claim anyone
+/// who can write files can forge). It cannot show the key is hardware, or that it requires a
+/// touch: that is read from each signature's user-present bit at use.
 fn touch_key(findings: &mut Vec<Finding>, context: &str, key: &Path) {
-    let public = format!("{}.pub", key.display());
-    match fs::read_to_string(&public) {
-        Ok(text) if text.split_whitespace().next().is_some_and(|kind| kind.starts_with("sk-")) => {
-            findings.push(pass(format!("{context}: touch key {} is a hardware (sk-) key", key.display())))
-        }
-        Ok(_) => findings.push(fail(format!(
-            "{context}: touch key {} is not an sk- key; its admission will always refuse",
+    let kind = fs::read_to_string(key)
+        .map_err(|_| "does not exist".to_string())
+        .and_then(|text| crate::wire::key_file_public(&text))
+        .and_then(|public| crate::wire::blob_type(&public));
+    match kind {
+        Ok(kind) if kind.starts_with("sk-") => findings.push(pass(format!(
+            "{context}: touch key {} is an {kind} key file (presence is checked per signature)",
             key.display()
         ))),
-        Err(_) => findings.push(fail(format!("{context}: touch key {public} does not exist"))),
-    }
-    if !key.exists() {
-        findings.push(fail(format!("{context}: touch key handle {} does not exist", key.display())));
+        Ok(kind) => findings.push(fail(format!(
+            "{context}: touch key {} is {kind}, not an sk- key; its admission will always refuse",
+            key.display()
+        ))),
+        Err(e) => findings.push(fail(format!("{context}: touch key {}: {e}", key.display()))),
     }
 }
 

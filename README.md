@@ -83,9 +83,11 @@ context must also say **who may put it on**.
 ## Who may wear a context
 
 daedalus cannot tell an agent from a person: both run as the same Unix user. So
-`[agent] policy` states what must be *shown*, not who is asking. A touch on a FIDO
-hardware key is something only a person at the machine can produce. The key refuses
-to sign without one.
+`[agent] policy` states what must be *shown*, not who is asking: a signature from a FIDO
+security key whose flags say a user was present (a touch). The proof is read from the
+signature's bytes, because nothing else is trustworthy: a `.pub` file can be forged, a
+key handle can have its touch requirement switched off, and `ssh-keygen -Y verify` does
+not check the presence flag at all.
 
 | `policy` | `switch` | `run` |
 |---|---|---|
@@ -95,9 +97,16 @@ to sign without one.
 | `aegis` | key touch | refused until [praxis-aegis] grants exist |
 
 `touch`, `deny` and `aegis` need `touch_key`, the path to an `sk-` key handle
-(`ssh-keygen -t ed25519-sk`). Before signing, the `.pub` must name an `sk-` key type,
-because an ordinary key signs silently. `/usr/bin/ssh-keygen` (absolute path) signs a
-statement naming the door and the context. `seal` is never gated. `daedalus plan` shows
+(`ssh-keygen -t ed25519-sk`). Admission requires all of:
+- the key **file's own header** names an `sk-` key type (the `.pub` is ignored);
+- `/usr/bin/ssh-keygen` (SIP-protected), run with `SSH_SK_PROVIDER` removed so the caller
+  cannot substitute the middleware, returns an `sk-` signature over a statement naming the
+  door and the context;
+- that signature is by the key file's own public key;
+- its flags carry **user presence**.
+
+This proves a touch on *a* security key the context names. Which keys are trusted is a
+separate question; see "What it does not protect against". `seal` is never gated. `daedalus plan` shows
 the admission as step 0, and the journal records the policy (never the key) on every
 `RUN`, `RUN_REFUSED`, `SWITCH_BEGIN` and `SWITCH_REFUSED`.
 
@@ -180,14 +189,27 @@ Stated plainly, because a privacy tool that overclaims is worse than none:
   boundary that survives this is hardware: make the context's own ssh and signing keys
   `sk-` keys too, so every push and signature needs a touch whatever the caller. Keep
   agents from editing `~/.config/daedalus-switch/` (e.g. Claude Code `deny` rules).
-- **A key minted with `-O no-touch-required` signs without a touch**, and its `.pub`
-  does not say so. Don't use one as a `touch_key`.
+- **A touch proves presence, not intent.** The key blinks for any request; it does not
+  say which program asked. Signatures made without a touch (a key minted with
+  `-O no-touch-required`, or a handle whose flag was cleared) carry no user-present bit and
+  are refused.
 - **macOS only.** It uses `route`, `chflags`, `osascript`, `shortcuts` and `pmset`.
+
+## Security
+
+**2026-12-09: touch gate bypass, fixed in 0.3.1.** From 0.3.0 (`275892a`) until the fix, a
+`touch` admission accepted any key whose `.pub` file *claimed* an `sk-` type, and accepted
+any signature `ssh-keygen` printed. A process running as the user could put an ordinary key
+beside a forged `.pub` and wear a `touch` context with no security key and no touch, and
+the journal and `daedalus check` recorded it as a valid touch. 0.3.1 reads the key type
+from the key file, requires the signature to be by that key with the user-present flag set,
+and strips `SSH_SK_PROVIDER`. No release was published; anyone running a build of `main`
+between those commits should update.
 
 ## Development
 
 ```
-cargo test             # 32 tests; no test touches the machine
+cargo test             # 38 tests; no test touches the machine
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 ```

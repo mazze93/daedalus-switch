@@ -44,9 +44,11 @@ Functional core, one imperative door:
   step 1. The policy × door table is in `config.rs`. `seal` is always `Open`.
 - `engine.rs` — the only place a plan becomes effects. Effects stop at first failure; checks retry up to
   `attempts`. Guard failure → `contain()` (ssh-add -D) and every later step is `Skipped`. Never rolls
-  back. Journals every outcome before the next step. `prove(admission)` checks the touch key's
-  `.pub` is `sk-`, then has `/usr/bin/ssh-keygen -Y sign` sign over stdin. A refused admission runs
-  nothing, and `main.rs` stops before any step or state write.
+  back. Journals every outcome before the next step. `prove(admission)` reads the key type from
+  the key file's header (never the `.pub`, which is forgeable), signs via `/usr/bin/env -u
+  SSH_SK_PROVIDER /usr/bin/ssh-keygen -Y sign`, and requires an `sk-` signature by that key with the
+  user-present bit (`wire.rs`). `-Y verify` ignores that bit, so never treat a verify exit code as a
+  touch. A refused admission runs nothing, and `main.rs` stops before any step or state write.
 - `system.rs` — `System` trait: exec / read / atomic write / append / now / pause. `Host` is real;
   `fake::Fake` (tests) scripts per-argv answer queues and records calls. New side effects must go
   through this trait or they are untestable.
@@ -54,6 +56,7 @@ Functional core, one imperative door:
   **Never put argv, command output or env values in a journal detail** — a test enforces this.
 - `state.rs` — `Idle | Active | Sealed` in `state.json`; corrupt files are reported, never reset.
 - `check.rs` — read-only audit; inspects files, never runs commands.
+- `wire.rs` — OpenSSH key-file and sshsig bytes, read-only: key type, signer, flags byte.
 - `main.rs` — argv parsing, printing, the flock (`.lock`) around switch/seal/journal writes.
 
 Exit codes: 0 ok · 1 degraded/drift/audit · 2 usage/config · 3 sealed/refused.

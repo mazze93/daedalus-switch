@@ -12,6 +12,7 @@
 //!   journal — append-only hash-chained record of what happened
 //!   state   — what daedalus believes now; `status` re-verifies it
 //!   check   — read-only audit of files, permissions, keys and the journal
+//!   wire    — OpenSSH key and signature bytes (a touch is read from the signature)
 
 mod check;
 mod config;
@@ -22,6 +23,7 @@ mod paths;
 mod plan;
 mod state;
 mod system;
+mod wire;
 
 use std::fs::{DirBuilder, File};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};

@@ -12,12 +12,12 @@
 //!   an identity is how two of them end up live at once.
 //! - Every step outcome is journaled, before the next step starts.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::journal::Journal;
 use crate::plan::{Admission, Check, Effect, Plan, Step, StepId, Tier, shell_line};
 use crate::system::System;
+use crate::wire;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailureKind {
@@ -137,37 +137,59 @@ pub fn check_holds(check: &Check, sys: &mut dyn System) -> Result<(), String> {
 pub const SSH_KEYGEN: &str = "/usr/bin/ssh-keygen";
 pub const PRESENCE_NAMESPACE: &str = "daedalus-presence";
 
+/// `ssh-keygen` loads its security-key middleware from `SSH_SK_PROVIDER` if set. A caller's
+/// environment must not choose what stands in for the hardware, so the variable is removed
+/// by an absolute, SIP-protected `env` before `ssh-keygen` starts.
+pub const ENV: &str = "/usr/bin/env";
+
 /// Show what an admission asks for, or say why it was not shown. Runs nothing for
 /// `Open` and `Refused`.
 ///
-/// A FIDO key will not sign without a physical touch, so a signature is the proof; it is
-/// not kept. The `.pub` is checked first: an ordinary key signs silently, which would
-/// make the gate decorative. Limit: a key minted with `-O no-touch-required` also signs
-/// silently, and nothing in its `.pub` says so.
+/// What counts as proof, all read from bytes rather than from a `.pub` (which anyone who can
+/// write files can forge; fixed 2026-12-09, see README "Security"):
+/// 1. the key *file's own header* names an `sk-` key type;
+/// 2. `ssh-keygen` (SIP-protected, no injected provider) returns an `sk-` signature;
+/// 3. the signature's public key is the key file's public key (no swap between steps);
+/// 4. the signature's flags carry user presence (bit 0x01). `ssh-keygen -Y verify` does not
+///    check this bit, and a handle whose touch-required flag was cleared asks the key for a
+///    silent signature, so the bit is the only evidence a person was there.
+///
+/// Limit: this proves presence on *some* hardware key the file names. Which keys are trusted
+/// is a separate question (a context file is writable; see README "What it does not protect
+/// against").
 pub fn prove(admission: &Admission, sys: &mut dyn System) -> Result<(), String> {
     let (key, message) = match admission {
         Admission::Open => return Ok(()),
         Admission::Refused(reason) => return Err(reason.clone()),
         Admission::Touch { key, message } => (key, message),
     };
-    let public = PathBuf::from(format!("{}.pub", key.display()));
-    let kind = match sys.read_file(&public) {
-        Ok(Some(text)) => text.split_whitespace().next().unwrap_or_default().to_string(),
-        Ok(None) => return Err(format!("touch key {} has no .pub beside it", key.display())),
-        Err(err) => return Err(format!("could not read {}: {err}", public.display())),
+    let text = match sys.read_file(key) {
+        Ok(Some(text)) => text,
+        Ok(None) => return Err(format!("touch key {} does not exist", key.display())),
+        Err(err) => return Err(format!("could not read {}: {err}", key.display())),
     };
+    let public = wire::key_file_public(&text).map_err(|e| format!("touch key {}: {e}", key.display()))?;
+    let kind = wire::blob_type(&public).map_err(|e| format!("touch key {}: {e}", key.display()))?;
     if !kind.starts_with("sk-") {
         return Err(format!("touch key {} is {kind:?}, not a hardware sk- key; a touch proves nothing", key.display()));
     }
-    let argv: Vec<String> = [SSH_KEYGEN, "-Y", "sign", "-n", PRESENCE_NAMESPACE, "-f"]
+    let argv: Vec<String> = [ENV, "-u", "SSH_SK_PROVIDER", SSH_KEYGEN, "-Y", "sign", "-n", PRESENCE_NAMESPACE, "-f"]
         .iter()
         .map(|s| s.to_string())
         .chain([key.display().to_string()])
         .collect();
-    match sys.exec_input(&argv, message.as_bytes()) {
-        Ok(output) if output.success() && output.stdout.contains("BEGIN SSH SIGNATURE") => Ok(()),
-        Ok(output) => Err(format!("the hardware key did not sign ({})", output.describe_status())),
-        Err(err) => Err(format!("could not run {SSH_KEYGEN}: {err}")),
+    let output = sys.exec_input(&argv, message.as_bytes()).map_err(|e| format!("could not run {SSH_KEYGEN}: {e}"))?;
+    if !output.success() {
+        return Err(format!("the hardware key did not sign ({})", output.describe_status()));
+    }
+    let sig = wire::parse_sshsig(&output.stdout).map_err(|e| format!("no usable signature: {e}"))?;
+    if sig.public_key != public {
+        return Err("the signature is not from the touch key's own public key".into());
+    }
+    match sig.flags {
+        Some(flags) if sig.sig_type.starts_with("sk-") && flags & wire::USER_PRESENT != 0 => Ok(()),
+        Some(_) => Err("the key signed without user presence (no touch): refused".into()),
+        None => Err(format!("{} is not a security-key signature", sig.sig_type)),
     }
 }
 
@@ -239,6 +261,7 @@ mod tests {
     use crate::plan::tests::{catalog, layout};
     use crate::plan::{NETWORK_ATTEMPTS, TUNNEL_PROBE, plan_switch};
     use crate::system::fake::Fake;
+    use std::path::PathBuf;
 
     const JOURNAL: &str = "/cfg/journal.jsonl";
 
@@ -332,16 +355,23 @@ mod tests {
     }
 
     const SK_KEY: &str = "/u/.ssh/id_ed25519_sk";
-    const SIGN: [&str; 7] = [SSH_KEYGEN, "-Y", "sign", "-n", PRESENCE_NAMESPACE, "-f", SK_KEY];
+    const SK_TYPE: &str = "sk-ssh-ed25519@openssh.com";
+    const SIGN: [&str; 10] =
+        [ENV, "-u", "SSH_SK_PROVIDER", SSH_KEYGEN, "-Y", "sign", "-n", PRESENCE_NAMESPACE, "-f", SK_KEY];
 
     fn touch() -> Admission {
         Admission::Touch { key: PathBuf::from(SK_KEY), message: "daedalus-switch presence: run work".into() }
     }
 
-    fn with_pub(kind: &str) -> Fake {
+    /// A key file whose header names `kind`, with an optional (possibly lying) `.pub` beside it.
+    fn with_key(kind: &str, pub_claims: Option<&str>) -> (Fake, Vec<u8>) {
+        let public = wire::tests::public_blob(kind, 1);
         let mut sys = Fake::new();
-        sys.files.insert(PathBuf::from(format!("{SK_KEY}.pub")), format!("{kind} AAAA… you@host\n"));
-        sys
+        sys.files.insert(PathBuf::from(SK_KEY), wire::tests::key_file(&public));
+        if let Some(claim) = pub_claims {
+            sys.files.insert(PathBuf::from(format!("{SK_KEY}.pub")), format!("{claim} AAAA… you@host\n"));
+        }
+        (sys, public)
     }
 
     #[test]
@@ -353,32 +383,55 @@ mod tests {
     }
 
     #[test]
-    fn a_hardware_signature_admits_and_signs_the_stated_message() {
-        let mut sys = with_pub("sk-ssh-ed25519@openssh.com");
-        sys.on(&SIGN, 0, "-----BEGIN SSH SIGNATURE-----\n…\n-----END SSH SIGNATURE-----\n");
+    fn a_touched_signature_from_the_key_itself_admits() {
+        let (mut sys, public) = with_key(SK_TYPE, None);
+        sys.on(&SIGN, 0, &wire::tests::signature(&public, SK_TYPE, 0x01));
         assert_eq!(prove(&touch(), &mut sys), Ok(()));
-        assert_eq!(sys.calls, vec![SIGN.map(String::from).to_vec()]);
+        assert_eq!(sys.calls, vec![SIGN.map(String::from).to_vec()], "provider stripped, SIP ssh-keygen");
         assert_eq!(sys.inputs[&0], b"daedalus-switch presence: run work");
     }
 
+    /// The bypass reproduced against 275892a: an ordinary key with a `.pub` claiming sk-.
     #[test]
-    fn an_ordinary_key_is_refused_before_it_can_sign_silently() {
-        let mut sys = with_pub("ssh-ed25519");
+    fn a_forged_pub_beside_an_ordinary_key_is_refused_before_signing() {
+        let (mut sys, _) = with_key("ssh-ed25519", Some(SK_TYPE));
         let err = prove(&touch(), &mut sys).unwrap_err();
         assert!(err.contains("not a hardware sk- key"), "{err}");
         assert!(sys.calls.is_empty());
     }
 
     #[test]
+    fn a_signature_without_user_presence_is_refused() {
+        let (mut sys, public) = with_key(SK_TYPE, None);
+        sys.on(&SIGN, 0, &wire::tests::signature(&public, SK_TYPE, 0x00));
+        assert!(prove(&touch(), &mut sys).unwrap_err().contains("without user presence"));
+        // UV alone (0x04) is not presence either.
+        let (mut sys, public) = with_key(SK_TYPE, None);
+        sys.on(&SIGN, 0, &wire::tests::signature(&public, SK_TYPE, 0x04));
+        assert!(prove(&touch(), &mut sys).is_err());
+    }
+
+    #[test]
+    fn a_signature_by_another_key_or_of_another_kind_is_refused() {
+        let (mut sys, _) = with_key(SK_TYPE, None);
+        let other = wire::tests::public_blob(SK_TYPE, 9);
+        sys.on(&SIGN, 0, &wire::tests::signature(&other, SK_TYPE, 0x01));
+        assert!(prove(&touch(), &mut sys).unwrap_err().contains("not from the touch key"));
+        let (mut sys, public) = with_key(SK_TYPE, None);
+        sys.on(&SIGN, 0, &wire::tests::signature(&public, "ssh-ed25519", 0));
+        assert!(prove(&touch(), &mut sys).unwrap_err().contains("not a security-key signature"));
+    }
+
+    #[test]
     fn no_touch_means_no_admission() {
-        let mut sys = with_pub("sk-ecdsa-sha2-nistp256@openssh.com");
+        let (mut sys, _) = with_key(SK_TYPE, None);
         sys.on(&SIGN, 255, "");
         assert!(prove(&touch(), &mut sys).unwrap_err().contains("did not sign"));
         // Exit 0 without a signature (a stand-in that prints nothing) is not a touch either.
-        let mut sys = with_pub("sk-ssh-ed25519@openssh.com");
+        let (mut sys, _) = with_key(SK_TYPE, None);
         sys.on(&SIGN, 0, "");
-        assert!(prove(&touch(), &mut sys).is_err());
+        assert!(prove(&touch(), &mut sys).unwrap_err().contains("no usable signature"));
         let mut sys = Fake::new();
-        assert!(prove(&touch(), &mut sys).unwrap_err().contains("no .pub"));
+        assert!(prove(&touch(), &mut sys).unwrap_err().contains("does not exist"));
     }
 }
