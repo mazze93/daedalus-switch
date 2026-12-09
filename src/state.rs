@@ -37,8 +37,9 @@ pub fn load(sys: &mut dyn System, path: &Path) -> Result<State> {
     match sys.read_file(path).map_err(|e| Error::io(path, e))? {
         None => Ok(State::Idle),
         // Refuse to guess: a corrupt state file is reported, never silently reset.
-        Some(text) => serde_json::from_str(&text)
-            .map_err(|e| Error::State(format!("{} is unreadable ({e}); inspect it, then delete it to reset", path.display()))),
+        Some(text) => serde_json::from_str(&text).map_err(|e| {
+            Error::State(format!("{} is unreadable ({e}); inspect it, then delete it to reset", path.display()))
+        }),
     }
 }
 

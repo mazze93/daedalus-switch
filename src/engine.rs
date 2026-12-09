@@ -195,7 +195,7 @@ mod tests {
     use super::*;
     use crate::journal;
     use crate::plan::tests::{catalog, layout};
-    use crate::plan::{TUNNEL_PROBE, NETWORK_ATTEMPTS, plan_switch};
+    use crate::plan::{NETWORK_ATTEMPTS, TUNNEL_PROBE, plan_switch};
     use crate::system::fake::Fake;
     use std::path::PathBuf;
 
@@ -210,11 +210,16 @@ mod tests {
     /// The happy path: agent empties, tunnel comes up on the third probe, key loads.
     fn healthy() -> Fake {
         let mut sys = Fake::new();
-        sys.on(&["ssh-add", "-l"], 1, "The agent has no identities.\n")
-            .on(&["ssh-add", "-l"], 0, "256 SHA256:… work (ED25519)\n");
-        sys.on(&TUNNEL_PROBE, 0, "interface: en0\n")
-            .on(&TUNNEL_PROBE, 0, "interface: en0\n")
-            .on(&TUNNEL_PROBE, 0, "   route to: 1.1.1.1\n  interface: utun4\n");
+        sys.on(&["ssh-add", "-l"], 1, "The agent has no identities.\n").on(
+            &["ssh-add", "-l"],
+            0,
+            "256 SHA256:… work (ED25519)\n",
+        );
+        sys.on(&TUNNEL_PROBE, 0, "interface: en0\n").on(&TUNNEL_PROBE, 0, "interface: en0\n").on(
+            &TUNNEL_PROBE,
+            0,
+            "   route to: 1.1.1.1\n  interface: utun4\n",
+        );
         sys
     }
 

@@ -27,6 +27,8 @@ pub struct Context {
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     #[serde(default)]
+    pub git: Option<Git>,
+    #[serde(default)]
     pub terminal: Option<Terminal>,
     #[serde(default)]
     pub browser: Option<Browser>,
@@ -68,6 +70,22 @@ pub struct Probe {
 pub struct Ssh {
     pub keys: Vec<String>,
 }
+
+/// Who commits are attributed to (and signed by) while this context is worn. Applied
+/// through environment variables, so it binds a process, never the global git config.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Git {
+    pub name: String,
+    pub email: String,
+    /// Passed to git as `user.signingkey`; also turns on `commit.gpgsign`.
+    #[serde(default)]
+    pub signing_key: Option<String>,
+}
+
+/// Names daedalus sets itself; a context's `[env]` may not shadow them.
+pub const RESERVED_ENV: [&str; 3] = ["DAEDALUS_CONTEXT", "GIT_SSH_COMMAND", "SSH_AUTH_SOCK"];
+pub const RESERVED_ENV_PREFIXES: [&str; 3] = ["GIT_AUTHOR_", "GIT_COMMITTER_", "GIT_CONFIG_"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -166,10 +184,7 @@ impl Catalog {
         for ctx in contexts.values() {
             for dir in &ctx.filesystem.private {
                 if let Some(other) = owners.insert(dir.as_str(), ctx.name.as_str()) {
-                    problems.push(format!(
-                        "private directory {dir} is claimed by both {other} and {}",
-                        ctx.name
-                    ));
+                    problems.push(format!("private directory {dir} is claimed by both {other} and {}", ctx.name));
                 }
             }
         }
@@ -232,18 +247,36 @@ fn validate(ctx: &Context, stem: &str) -> Vec<String> {
         if !valid_env_key(key) {
             problems.push(format!("env key {key:?} must match [A-Z_][A-Z0-9_]*"));
         }
-        if key == "DAEDALUS_CONTEXT" {
-            problems.push("env key DAEDALUS_CONTEXT is reserved".into());
+        if RESERVED_ENV.contains(&key.as_str()) || RESERVED_ENV_PREFIXES.iter().any(|p| key.starts_with(p)) {
+            problems.push(format!("env key {key} is reserved; daedalus sets it from [git]/[ssh]"));
         }
         if value.contains(['\0', '\n', '\r']) {
             problems.push(format!("env value for {key} must be a single line"));
         }
     }
 
-    if let Some(term) = &ctx.terminal {
-        if term.iterm_profile.trim().is_empty() || term.iterm_profile.chars().any(char::is_control) {
-            problems.push("terminal.iterm_profile must be a non-empty single line".into());
+    if let Some(git) = &ctx.git {
+        let fields = [
+            ("git.name", Some(&git.name)),
+            ("git.email", Some(&git.email)),
+            ("git.signing_key", git.signing_key.as_ref()),
+        ];
+        for (field, value) in fields {
+            if let Some(value) = value
+                && (value.trim().is_empty() || value.chars().any(char::is_control))
+            {
+                problems.push(format!("{field} must be a non-empty single line"));
+            }
         }
+        if !git.email.contains('@') {
+            problems.push(format!("git.email {:?} is not an address", git.email));
+        }
+    }
+
+    if let Some(term) = &ctx.terminal
+        && (term.iterm_profile.trim().is_empty() || term.iterm_profile.chars().any(char::is_control))
+    {
+        problems.push("terminal.iterm_profile must be a non-empty single line".into());
     }
 
     if let Some(browser) = &ctx.browser {
@@ -257,10 +290,10 @@ fn validate(ctx: &Context, stem: &str) -> Vec<String> {
         }
     }
 
-    if let Some(focus) = &ctx.focus {
-        if focus.shortcut.trim().is_empty() {
-            problems.push("focus.shortcut must not be empty".into());
-        }
+    if let Some(focus) = &ctx.focus
+        && focus.shortcut.trim().is_empty()
+    {
+        problems.push("focus.shortcut must not be empty".into());
     }
 
     for dir in &ctx.filesystem.private {
@@ -275,10 +308,10 @@ fn validate(ctx: &Context, stem: &str) -> Vec<String> {
 }
 
 fn check_argv(problems: &mut Vec<String>, field: &str, argv: Option<&Argv>) {
-    if let Some(argv) = argv {
-        if argv.first().is_none_or(|program| program.trim().is_empty()) {
-            problems.push(format!("{field} must be a non-empty argv array"));
-        }
+    if let Some(argv) = argv
+        && argv.first().is_none_or(|program| program.trim().is_empty())
+    {
+        problems.push(format!("{field} must be a non-empty argv array"));
     }
 }
 
@@ -309,10 +342,8 @@ mod tests {
     use super::*;
 
     fn load(files: &[(&str, &str)]) -> Result<Catalog> {
-        let sources: Vec<(PathBuf, String)> = files
-            .iter()
-            .map(|(name, text)| (PathBuf::from(format!("/c/{name}.toml")), text.to_string()))
-            .collect();
+        let sources: Vec<(PathBuf, String)> =
+            files.iter().map(|(name, text)| (PathBuf::from(format!("/c/{name}.toml")), text.to_string())).collect();
         Catalog::from_sources(&sources)
     }
 

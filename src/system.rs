@@ -60,9 +60,8 @@ impl Host {
 
 impl System for Host {
     fn exec(&mut self, argv: &[String]) -> io::Result<Output> {
-        let (program, args) = argv
-            .split_first()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "empty argv"))?;
+        let (program, args) =
+            argv.split_first().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "empty argv"))?;
         // stdin is inherited so ssh-add can ask for a passphrase on the terminal.
         let mut child = Command::new(program)
             .args(args)
@@ -85,9 +84,8 @@ impl System for Host {
             }
             thread::sleep(Duration::from_millis(25));
         };
-        let collect = |handle: Option<thread::JoinHandle<String>>| {
-            handle.and_then(|h| h.join().ok()).unwrap_or_default()
-        };
+        let collect =
+            |handle: Option<thread::JoinHandle<String>>| handle.and_then(|h| h.join().ok()).unwrap_or_default();
         Ok(Output { status, stdout: collect(stdout), stderr: collect(stderr) })
     }
 
@@ -100,9 +98,7 @@ impl System for Host {
     }
 
     fn write_file(&mut self, path: &Path, contents: &str, mode: u32) -> io::Result<()> {
-        let dir = path
-            .parent()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"))?;
+        let dir = path.parent().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"))?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let tmp = dir.join(format!(".{name}.daedalus-{}", std::process::id()));
         let _ = fs::remove_file(&tmp);

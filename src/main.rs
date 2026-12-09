@@ -42,6 +42,10 @@ usage:
   daedalus list              list contexts; ● marks the active one
   daedalus plan <context>    print exactly what a switch would run; changes nothing
   daedalus switch <context>  switch; succeeds only once network and ssh are verified
+  daedalus run <context> -- <command> [args…]
+                             wear a context for one process: its env, git identity
+                             and ssh keys only (no shared agent). Changes nothing
+                             global; refuses if the context's tunnel is not up.
   daedalus status            show the active context and re-verify it right now
   daedalus check             audit config, permissions, ssh keys and the journal
   daedalus log [n]           show the last n journal records (default 20)
@@ -65,6 +69,7 @@ enum Command {
     List,
     Plan(String),
     Switch(String),
+    Run(String, Vec<String>),
     Status,
     Check,
     Log(usize),
@@ -91,6 +96,11 @@ fn parse(args: &[String]) -> Result<Command> {
         ["list"] => Command::List,
         ["plan", name] => Command::Plan(name.to_string()),
         ["switch", name] => Command::Switch(name.to_string()),
+        ["run", name, "--", program, rest @ ..] => {
+            let mut argv = vec![program.to_string()];
+            argv.extend(rest.iter().map(|s| s.to_string()));
+            Command::Run(name.to_string(), argv)
+        }
         ["status"] => Command::Status,
         ["check"] => Command::Check,
         ["log"] => Command::Log(20),
@@ -115,6 +125,7 @@ fn run(command: Command) -> Result<ExitCode> {
         Command::List => list(&layout, &mut host),
         Command::Plan(name) => show_plan(&layout, &mut host, &name),
         Command::Switch(name) => switch(&layout, &mut host, &name),
+        Command::Run(name, argv) => run_as(&layout, &mut host, &name, &argv),
         Command::Status => status(&layout, &mut host),
         Command::Check => audit(&layout),
         Command::Log(lines) => log(&layout, &mut host, lines),
@@ -189,6 +200,45 @@ fn switch(layout: &Layout, host: &mut Host, name: &str) -> Result<ExitCode> {
     journal.record(host, event, Some(name), "");
     print_journal_errors(&journal);
     Ok(conclude(&report, name))
+}
+
+/// Verify preconditions, journal the run, then replace this process with the command.
+/// On success this never returns: the command's exit status is the caller's.
+fn run_as(layout: &Layout, host: &mut Host, name: &str, argv: &[String]) -> Result<ExitCode> {
+    require_root(layout)?;
+    let catalog = Catalog::load(layout)?;
+    let plan = plan::plan_run(&catalog, layout, name)?;
+    let program =
+        std::path::Path::new(&argv[0]).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+
+    let refusal = match state::load(host, &layout.state_file())? {
+        State::Sealed { .. } => Some("the machine is sealed".to_string()),
+        State::Idle | State::Active { .. } => {
+            plan.preconditions.iter().find_map(|check| engine::check_holds(check, host).err())
+        }
+    };
+
+    {
+        // Held only while journaling, so a long-running command never blocks a switch.
+        let _lock = acquire_lock(layout)?;
+        let mut journal = Journal::open(host, layout.journal_file()).map_err(Error::Journal)?;
+        let event = if refusal.is_some() { "RUN_REFUSED" } else { "RUN" };
+        journal.record(host, event, Some(name), &format!("program={program}"));
+        print_journal_errors(&journal);
+    }
+
+    if let Some(reason) = refusal {
+        eprintln!("× refusing to run as {name}: {reason}");
+        return Ok(ExitCode::from(EXIT_SEALED));
+    }
+
+    let mut command = std::process::Command::new(&argv[0]);
+    command.args(&argv[1..]).envs(&plan.set);
+    for key in &plan.unset {
+        command.env_remove(key);
+    }
+    let err = std::os::unix::process::CommandExt::exec(&mut command);
+    Err(Error::Usage(format!("could not run {}: {err}", argv[0])))
 }
 
 fn seal(layout: &Layout, host: &mut Host) -> Result<ExitCode> {
@@ -363,7 +413,10 @@ fn conclude(report: &Report, name: &str) -> ExitCode {
             ExitCode::SUCCESS
         }
         Verdict::Degraded => {
-            println!("! {name} active; guards verified, but these did not finish: {}", report.degraded_steps().join(", "));
+            println!(
+                "! {name} active; guards verified, but these did not finish: {}",
+                report.degraded_steps().join(", ")
+            );
             ExitCode::from(EXIT_ATTENTION)
         }
         Verdict::Sealed { step, reason } => {

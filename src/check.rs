@@ -35,7 +35,8 @@ pub fn run(layout: &Layout) -> Vec<Finding> {
             for ctx in catalog.iter() {
                 private_file(&mut findings, &layout.contexts_dir().join(format!("{}.toml", ctx.name)));
                 if !ctx.network.require_tunnel {
-                    findings.push(warn(format!("{}: require_tunnel = false, so its network is not verified", ctx.name)));
+                    findings
+                        .push(warn(format!("{}: require_tunnel = false, so its network is not verified", ctx.name)));
                 }
                 for key in ctx.ssh.iter().flat_map(|ssh| &ssh.keys) {
                     let path = layout.expand(key);
@@ -49,7 +50,9 @@ pub fn run(layout: &Layout) -> Vec<Finding> {
                             path.display(),
                             meta.permissions().mode() & 0o777
                         ))),
-                        Err(_) => findings.push(fail(format!("{}: ssh key {} does not exist", ctx.name, path.display()))),
+                        Err(_) => {
+                            findings.push(fail(format!("{}: ssh key {} does not exist", ctx.name, path.display())))
+                        }
                     }
                 }
             }

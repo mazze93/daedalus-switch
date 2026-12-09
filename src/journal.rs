@@ -61,10 +61,8 @@ pub struct Journal {
 
 impl Journal {
     pub fn open(sys: &mut dyn System, path: PathBuf) -> Result<Journal, String> {
-        let text = sys
-            .read_file(&path)
-            .map_err(|e| format!("cannot read {}: {e}", path.display()))?
-            .unwrap_or_default();
+        let text =
+            sys.read_file(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?.unwrap_or_default();
         let (next_seq, prev) = match text.lines().rev().find(|line| !line.trim().is_empty()) {
             None => (0, GENESIS.to_string()),
             Some(line) => {
@@ -112,10 +110,12 @@ pub fn verify(text: &str) -> Result<Summary, String> {
             continue;
         }
         let at = index + 1;
-        let record: Record =
-            serde_json::from_str(line).map_err(|e| format!("line {at}: unreadable record ({e})"))?;
+        let record: Record = serde_json::from_str(line).map_err(|e| format!("line {at}: unreadable record ({e})"))?;
         if record.seq != expected {
-            return Err(format!("line {at}: sequence {} where {expected} was expected (records removed or reordered)", record.seq));
+            return Err(format!(
+                "line {at}: sequence {} where {expected} was expected (records removed or reordered)",
+                record.seq
+            ));
         }
         if record.prev != prev {
             return Err(format!("line {at}: does not follow the previous record (chain broken)"));

@@ -1,0 +1,15 @@
+# Ledger — daedalus-switch Rust rewrite (2026-12-09)
+
+Decisions taken during the rewrite. The `/dwtw` sign-off covers entries from 08:07Z onward.
+Format: `time DECISION — WHY — UNDO — STATE`.
+
+- 07:25Z DECISION rewrite in Rust instead of fixing the zsh — WHY the shell had no state model: the config reader returned empty for every key, the VPN step treated an empty server as success, two scripts failed `zsh -n`, nothing was testable — UNDO the shell is in history before 48823a6 — STATE done
+- 07:28Z DECISION purge identity-linking configs and strings from all history, force-push both branches (mazze approved force-push) — WHY the repo is public and `config/` linked identities — UNDO `~/Projects/inbox/2026-12-09/daedalus-switch-pre-purge-2026-12-09.bundle` (contains the sensitive data; local only) — STATE done; `refs/pull/1/head` and 1 fork still point at old commits (needs mazze/GitHub Support)
+- 07:30Z DECISION config root `~/.config/daedalus-switch`, not `~/.daedalus` — WHY `~/.daedalus` holds the cert-audit-renewal install — UNDO `$DAEDALUS_HOME` overrides — STATE done
+- 07:30Z DECISION guard/comfort tiers; guard failure seals (empty agent, skip rest), never rolls back — WHY Mission Control go/no-go and abort modes: move toward the safe state, not the previous one — UNDO n/a (core design) — STATE done
+- 07:30Z DECISION prove the tunnel with `route -n get 1.1.1.1` → `utun*` — WHY local, sends no packet, no third-party IP-echo service (no-telemetry rule) — UNDO a context can add or replace with `network.verify` — STATE done; observed `utun6` on this machine
+- 07:30Z DECISION `seal` leaves the VPN up — WHY the old emergency-kill disconnected it, exposing the real address in exactly the moment it mattered — UNDO a user can add a disconnect hook — STATE done
+- 07:30Z DECISION drop fake features: iTerm "profile switch" (opened default profile), Focus via settings pane, `lsregister -kill` as "clear recent files", `mdutil -i off` on directories — WHY each claimed something it did not do; replaced by `create window with profile`, Shortcuts, nothing, `.metadata_never_index` — UNDO history — STATE done
+- 08:10Z DECISION add `daedalus run <ctx> -- cmd` (process-scoped identity) and `[git]` — WHY mazze asked whether Claude could use this; an agent needs per-command identity, not a machine switch. Same guard applies as a precondition — UNDO revert the commit adding it — STATE done; smoke-tested: env injected, agent socket removed, refusal exit 3, exit-code passthrough
+- 08:12Z DECISION restore CI as Rust fmt/clippy/test on macos-latest with no third-party actions — WHY the previous workflow was removed because ShellCheck cannot lint zsh; that cause is gone. MAX posture → no third-party actions — UNDO delete `.github/workflows/ci.yml` — STATE pending first run
+- 08:12Z DECISION rustfmt width 120 — WHY matches how the code was written; one consistent gate — UNDO delete `rustfmt.toml`, `cargo fmt` — STATE done

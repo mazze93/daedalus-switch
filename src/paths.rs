@@ -28,10 +28,7 @@ impl Layout {
             home.join(".config").join("daedalus-switch")
         };
         if !root.is_absolute() {
-            return Err(Error::Usage(format!(
-                "config root {} must be an absolute path",
-                root.display()
-            )));
+            return Err(Error::Usage(format!("config root {} must be an absolute path", root.display())));
         }
         Ok(Layout { root, home })
     }

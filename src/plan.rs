@@ -14,6 +14,7 @@
 //! Nothing that opens a connection (browser, hooks) is reachable unless every guard
 //! before it verified.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::config::{Argv, BrowserApp, Catalog, Context};
@@ -121,16 +122,16 @@ pub fn plan_switch(catalog: &Catalog, layout: &Layout, from: Option<&str>, to: &
     let origin = from.filter(|name| *name != to).and_then(|name| catalog.get(name).ok());
     let mut steps = Vec::new();
 
-    if let Some(origin) = origin {
-        if !origin.hooks.on_leave.is_empty() {
-            steps.push(Step::new(
-                StepId::LeaveHooks,
-                Tier::Comfort,
-                format!("{} leave hook(s) of {}", origin.hooks.on_leave.len(), origin.name),
-                hook_effects(&origin.hooks.on_leave, &origin.name, layout),
-                vec![],
-            ));
-        }
+    if let Some(origin) = origin
+        && !origin.hooks.on_leave.is_empty()
+    {
+        steps.push(Step::new(
+            StepId::LeaveHooks,
+            Tier::Comfort,
+            format!("{} leave hook(s) of {}", origin.hooks.on_leave.len(), origin.name),
+            hook_effects(&origin.hooks.on_leave, &origin.name, layout),
+            vec![],
+        ));
     }
 
     if target.ssh.is_some() || origin.is_some_and(|o| o.ssh.is_some()) {
@@ -139,21 +140,18 @@ pub fn plan_switch(catalog: &Catalog, layout: &Layout, from: Option<&str>, to: &
 
     steps.push(network_step(origin, target));
 
-    if let Some(ssh) = &target.ssh {
-        if !ssh.keys.is_empty() {
-            let effects = ssh
-                .keys
-                .iter()
-                .map(|key| run(vec!["ssh-add".into(), layout.expand(key).display().to_string()]))
-                .collect();
-            steps.push(Step::new(
-                StepId::SshLoad,
-                Tier::Guard,
-                format!("load {} ssh key(s) for {}", ssh.keys.len(), target.name),
-                effects,
-                vec![Check::Exits { argv: argv(&["ssh-add", "-l"]), codes: vec![0] }],
-            ));
-        }
+    if let Some(ssh) = &target.ssh
+        && !ssh.keys.is_empty()
+    {
+        let effects =
+            ssh.keys.iter().map(|key| run(vec!["ssh-add".into(), layout.expand(key).display().to_string()])).collect();
+        steps.push(Step::new(
+            StepId::SshLoad,
+            Tier::Guard,
+            format!("load {} ssh key(s) for {}", ssh.keys.len(), target.name),
+            effects,
+            vec![Check::Exits { argv: argv(&["ssh-add", "-l"]), codes: vec![0] }],
+        ));
     }
 
     if let Some(step) = filesystem_step(catalog, layout, target) {
@@ -163,7 +161,7 @@ pub fn plan_switch(catalog: &Catalog, layout: &Layout, from: Option<&str>, to: &
     steps.push(Step::new(
         StepId::Environment,
         Tier::Comfort,
-        format!("write {} variable(s) to {}", target.env.len() + 1, layout.env_file().display()),
+        format!("write {} variable(s) to {}", identity_env(target).len(), layout.env_file().display()),
         vec![Effect::Write { path: layout.env_file(), contents: render_env(target), mode: 0o600 }],
         vec![],
     ));
@@ -346,11 +344,72 @@ fn hook_effects(hooks: &[Argv], context: &str, layout: &Layout) -> Vec<Effect> {
         .collect()
 }
 
+/// `daedalus run`: wear a context for one process, not the whole machine.
+///
+/// Nothing global changes — no VPN, no agent, no Finder. The process gets the context's
+/// env and git identity, loses access to the shared ssh-agent, and can only use the
+/// context's own keys. The network guard still applies, as a precondition: a context
+/// that requires a tunnel cannot be worn off-tunnel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunPlan {
+    pub context: String,
+    pub preconditions: Vec<Check>,
+    pub set: BTreeMap<String, String>,
+    pub unset: Vec<String>,
+}
+
+pub fn plan_run(catalog: &Catalog, layout: &Layout, name: &str) -> Result<RunPlan> {
+    let ctx = catalog.get(name)?;
+    let mut preconditions = Vec::new();
+    if ctx.network.require_tunnel {
+        preconditions.push(Check::OutputContains { argv: argv(&TUNNEL_PROBE), needle: TUNNEL_NEEDLE.into() });
+    }
+    if let Some(probe) = &ctx.network.verify {
+        preconditions.push(Check::OutputContains { argv: probe.argv.clone(), needle: probe.expect.clone() });
+    }
+
+    let mut set: BTreeMap<String, String> = identity_env(ctx).into_iter().collect();
+    let mut unset = Vec::new();
+    if let Some(ssh) = &ctx.ssh {
+        // No agent at all: the shared agent may hold another identity's keys.
+        unset.push("SSH_AUTH_SOCK".to_string());
+        let mut command = String::from("ssh -o IdentitiesOnly=yes -o IdentityAgent=none");
+        for key in &ssh.keys {
+            command.push_str(" -i ");
+            command.push_str(&sh_quote(&layout.expand(key).display().to_string()));
+        }
+        set.insert("GIT_SSH_COMMAND".into(), command);
+    }
+    Ok(RunPlan { context: ctx.name.clone(), preconditions, set, unset })
+}
+
+/// The variables that make a process *be* a context: its marker, its env, its git
+/// identity. Shared by `switch` (the shell env file) and `run` (one process).
+pub fn identity_env(ctx: &Context) -> Vec<(String, String)> {
+    let mut vars = vec![("DAEDALUS_CONTEXT".to_string(), ctx.name.clone())];
+    vars.extend(ctx.env.iter().map(|(k, v)| (k.clone(), v.clone())));
+    if let Some(git) = &ctx.git {
+        for who in ["AUTHOR", "COMMITTER"] {
+            vars.push((format!("GIT_{who}_NAME"), git.name.clone()));
+            vars.push((format!("GIT_{who}_EMAIL"), git.email.clone()));
+        }
+        if let Some(key) = &git.signing_key {
+            vars.extend([
+                ("GIT_CONFIG_COUNT".to_string(), "2".to_string()),
+                ("GIT_CONFIG_KEY_0".to_string(), "user.signingkey".to_string()),
+                ("GIT_CONFIG_VALUE_0".to_string(), key.clone()),
+                ("GIT_CONFIG_KEY_1".to_string(), "commit.gpgsign".to_string()),
+                ("GIT_CONFIG_VALUE_1".to_string(), "true".to_string()),
+            ]);
+        }
+    }
+    vars
+}
+
 pub fn render_env(ctx: &Context) -> String {
     let mut out = String::from("# Written by daedalus-switch on every switch. Do not edit.\n");
-    out.push_str(&format!("export DAEDALUS_CONTEXT={}\n", sh_quote(&ctx.name)));
-    for (key, value) in &ctx.env {
-        out.push_str(&format!("export {key}={}\n", sh_quote(value)));
+    for (key, value) in identity_env(ctx) {
+        out.push_str(&format!("export {key}={}\n", sh_quote(&value)));
     }
     out
 }
@@ -368,8 +427,7 @@ pub fn applescript_string(value: &str) -> String {
 pub fn shell_line(argv: &[String]) -> String {
     argv.iter()
         .map(|arg| {
-            let plain = !arg.is_empty()
-                && arg.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:@%+,#".contains(c));
+            let plain = !arg.is_empty() && arg.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:@%+,#".contains(c));
             if plain { arg.clone() } else { sh_quote(arg) }
         })
         .collect::<Vec<_>>()
@@ -421,6 +479,10 @@ disconnect = ["vpn", "down"]
 keys = ["~/.ssh/work_ed25519"]
 [env]
 ROLE = "it's work"
+[git]
+name = "W. Orker"
+email = "w@example.org"
+signing_key = "~/.ssh/work_ed25519.pub"
 [browser]
 app = "safari"
 urls = ["https://example.org/work"]
@@ -477,10 +539,7 @@ private = ["~/Contexts/home"]
     fn leaving_runs_hooks_with_placeholders_and_dedups_disconnect() {
         let plan = plan_switch(&catalog(), &layout(), Some("work"), "home").unwrap();
         assert_eq!(plan.steps[0].id, StepId::LeaveHooks);
-        assert_eq!(
-            plan.steps[0].effects,
-            vec![run(argv(&["snapshot", "work", "/u/x"]))]
-        );
+        assert_eq!(plan.steps[0].effects, vec![run(argv(&["snapshot", "work", "/u/x"]))]);
         let network = plan.steps.iter().find(|s| s.id == StepId::Network).unwrap();
         assert_eq!(network.effects.len(), 1, "same disconnect argv runs once");
         assert!(network.checks.is_empty());
@@ -519,10 +578,37 @@ private = ["~/Contexts/home"]
     #[test]
     fn env_values_are_shell_safe() {
         let work = catalog().get("work").unwrap().clone();
+        let rendered = render_env(&work);
+        let lines: Vec<&str> = rendered.lines().skip(1).collect();
         assert_eq!(
-            render_env(&work).lines().skip(1).collect::<Vec<_>>(),
-            vec!["export DAEDALUS_CONTEXT='work'", "export ROLE='it'\\''s work'"]
+            &lines[..3],
+            ["export DAEDALUS_CONTEXT='work'", "export ROLE='it'\\''s work'", "export GIT_AUTHOR_NAME='W. Orker'"]
         );
+        assert!(lines.contains(&"export GIT_CONFIG_VALUE_1='true'"));
+    }
+
+    #[test]
+    fn run_wears_a_context_for_one_process() {
+        let plan = plan_run(&catalog(), &layout(), "work").unwrap();
+        assert_eq!(
+            plan.preconditions,
+            vec![Check::OutputContains { argv: argv(&TUNNEL_PROBE), needle: TUNNEL_NEEDLE.into() }]
+        );
+        assert_eq!(plan.unset, vec!["SSH_AUTH_SOCK"]);
+        assert_eq!(
+            plan.set["GIT_SSH_COMMAND"],
+            "ssh -o IdentitiesOnly=yes -o IdentityAgent=none -i '/u/.ssh/work_ed25519'"
+        );
+        assert_eq!(plan.set["GIT_COMMITTER_EMAIL"], "w@example.org");
+        assert_eq!(plan.set["DAEDALUS_CONTEXT"], "work");
+    }
+
+    #[test]
+    fn run_without_ssh_or_tunnel_touches_neither() {
+        let plan = plan_run(&catalog(), &layout(), "home").unwrap();
+        assert!(plan.preconditions.is_empty());
+        assert!(plan.unset.is_empty());
+        assert!(!plan.set.contains_key("GIT_SSH_COMMAND"));
     }
 
     #[test]
@@ -533,9 +619,11 @@ private = ["~/Contexts/home"]
     #[test]
     fn seal_leaves_the_network_alone() {
         let plan = plan_seal(Some("work".into()));
-        let touches_network = plan.steps.iter().flat_map(|s| &s.effects).any(|e| {
-            matches!(e, Effect::Run { argv, .. } if argv[0] == "vpn" || argv[0].contains("protonvpn"))
-        });
+        let touches_network = plan
+            .steps
+            .iter()
+            .flat_map(|s| &s.effects)
+            .any(|e| matches!(e, Effect::Run { argv, .. } if argv[0] == "vpn" || argv[0].contains("protonvpn")));
         assert!(!touches_network);
         assert!(plan.steps.iter().all(|s| s.tier == Tier::Comfort));
     }
