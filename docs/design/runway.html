@@ -1,0 +1,253 @@
+<title>Daedalus Switch Runway</title>
+<meta name="claude:search" content="An interactive design walkthrough of daedalus-switch, a Rust command-line tool that switches a Mac between identity contexts and verifies the network and ssh before calling it done. Pick a scenario and watch a switch play out as a takeoff roll on a night runway, with go/no-go guard lights, a console transcript and a verdict. Also covers the design lineage, process-scoped identities and a tamper-evident journal. Resembles a mission-control board or an aviation explainer.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;800&family=Barlow:wght@400;600&family=IBM+Plex+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a technical design review, shown to the person who owns the system
+   IDEA an airfield at night: a switch is a takeoff roll, guards are go/no-go lights at the threshold
+   PICTURE the runway seen from above, stations as lights, the switch as an aircraft that lifts off or holds
+   COLOUR night navy ground, sky blue from the repo's social card, ATC green / red / amber for verdicts
+   TYPE Barlow Condensed (airfield signage) + Barlow, IBM Plex Mono for the console
+   LAYOUT laptop: title row with figures, runway full width, controls + console side by side; phone: stacked */
+:root{color-scheme:dark;--bg:#0b1430;--deep:#070d22;--panel:#111d42;--ink:#eef3ff;--mute:#a8b6d8;--sky:#66c4ff;--go:#3ddc84;--nogo:#ff5a5f;--amber:#ffb547;--line:#24346a}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:17px/1.55 Barlow,system-ui,sans-serif;margin:0;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,64px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:linear-gradient(180deg,var(--deep),var(--bg));margin-top:calc(-1*env(safe-area-inset-top,0px));padding-top:calc(env(safe-area-inset-top,0px) + 2.5rem)}
+h1,h2{font-family:"Barlow Condensed",sans-serif;font-weight:800;line-height:1.05;letter-spacing:-.01em;margin:0}
+h1{font-size:clamp(34px,5vw,52px);max-width:16em}
+h2{font-size:clamp(28px,3.4vw,40px);margin-bottom:.4em}
+h3{font-family:"Barlow Condensed",sans-serif;font-weight:600;font-size:22px;margin:0 0 .2em}
+p{margin:.4em 0 0;max-width:68ch}
+.mute{color:var(--mute)}
+.top{display:grid;gap:24px;align-items:end}
+@media(min-width:900px){.top{grid-template-columns:minmax(0,1fr) auto}}
+.figs{display:grid;grid-template-columns:repeat(3,auto);gap:4px 28px}
+.figs b{font:800 clamp(34px,4vw,46px)/1 "Barlow Condensed",sans-serif;color:var(--sky)}
+.figs span{display:block;font-size:14px;color:var(--mute)}
+.fig{position:relative;height:clamp(170px,22vw,240px);margin-top:28px;border-radius:10px;overflow:hidden;background:var(--deep);border:1px solid var(--line)}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+.stage{display:grid;gap:20px;margin-top:20px}
+@media(min-width:900px){.stage{grid-template-columns:minmax(0,5fr) minmax(0,7fr)}}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px}
+.scen{display:grid;gap:8px}
+.scen button{all:unset;cursor:pointer;display:block;padding:12px 14px;border-radius:8px;border:1px solid var(--line);font-weight:600;min-height:44px;box-sizing:border-box}
+.scen button:hover{border-color:var(--sky)}
+.scen button:focus-visible{outline:2px solid var(--sky);outline-offset:2px}
+.scen button[aria-pressed=true]{background:var(--sky);color:var(--deep);border-color:var(--sky)}
+.scen small{display:block;font-weight:400;font-size:14px;opacity:.85}
+.verdict{margin-top:14px;padding:14px;border-radius:8px;font:600 18px/1.35 Barlow,sans-serif;border-left:6px solid var(--go);background:color-mix(in srgb,var(--go) 12%,transparent)}
+.verdict.warn{border-color:var(--amber);background:color-mix(in srgb,var(--amber) 12%,transparent)}
+.verdict.bad{border-color:var(--nogo);background:color-mix(in srgb,var(--nogo) 14%,transparent)}
+.verdict code{font-size:15px}
+pre{margin:0;font:14px/1.6 "IBM Plex Mono",monospace;white-space:pre;overflow-x:auto;color:#d7e2ff}
+pre .g{color:var(--go)}pre .r{color:var(--nogo)}pre .a{color:var(--amber)}pre .d{color:#6f7fa8}
+.alt{background:var(--deep)}
+table{border-collapse:collapse;width:100%;font-size:16px}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--mute);font-weight:600}
+td:first-child{font-weight:600;white-space:nowrap}
+.scroll{overflow-x:auto}
+.lin{display:grid;gap:0;margin-top:12px}
+.lin>div{display:grid;gap:6px 28px;padding:18px 0;border-top:1px solid var(--line)}
+@media(min-width:760px){.lin>div{grid-template-columns:minmax(0,4fr) minmax(0,5fr)}}
+.lin .src{color:var(--mute);font-size:15px}
+.lin .here{border-left:3px solid var(--sky);padding-left:14px}
+.two{display:grid;gap:20px;margin-top:16px}
+@media(min-width:860px){.two{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
+.chain{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-top:16px}
+.rec{border:1px solid var(--line);border-radius:8px;padding:12px;font:13px/1.5 "IBM Plex Mono",monospace;background:var(--panel)}
+.rec b{display:block;font:600 16px Barlow,sans-serif;margin-bottom:4px}
+.rec.ok{border-color:color-mix(in srgb,var(--go) 60%,var(--line))}
+.rec.broken{border-color:var(--nogo);background:color-mix(in srgb,var(--nogo) 12%,var(--panel))}
+.btns{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}
+.btns button{all:unset;cursor:pointer;padding:10px 16px;border:1px solid var(--sky);border-radius:8px;color:var(--sky);font-weight:600;min-height:44px;box-sizing:border-box;display:inline-flex;align-items:center}
+.btns button:focus-visible{outline:2px solid var(--sky);outline-offset:2px}
+ul.lim{margin:10px 0 0;padding-left:1.1em}
+ul.lim li{margin:.45em 0;max-width:72ch}
+footer{color:var(--mute);font-size:15px}
+footer code,td code,p code,li code{font:14px "IBM Plex Mono",monospace;color:#cfe8ff}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+
+<section class="band hero"><div class="wrap">
+  <div class="top">
+    <div>
+      <h1>A switch is a claim about the machine. Claims are verified, or they are not made.</h1>
+      <p class="mute">daedalus-switch moves a Mac between identities in one command. The rewrite treats the VPN and ssh as go/no-go stations: either they verify, or nothing after them leaves the ground.</p>
+    </div>
+    <div class="figs">
+      <div><b>3</b><span>guard stations</span></div>
+      <div><b>0</b><span>rollbacks, by design</span></div>
+      <div><b>24</b><span>tests, none touch the machine</span></div>
+    </div>
+  </div>
+  <div class="fig" id="runway" role="img" aria-label="Runway diagram of the switch sequence"></div>
+  <div class="stage">
+    <div class="panel">
+      <h3>Pick a scenario</h3>
+      <div class="scen" id="scen"></div>
+      <div class="verdict" id="verdict"></div>
+    </div>
+    <div class="panel"><pre id="console" aria-live="polite"></pre></div>
+  </div>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>The old tool reported success whenever nothing crashed</h2>
+  <p class="mute">Every row was verified by running the shell version before it was removed. Each exception looked harmless alone; together they made a tool that always said yes.</p>
+  <div class="scroll"><table>
+    <thead><tr><th>Part</th><th>What the zsh version did</th><th>What the Rust version does</th></tr></thead>
+    <tbody id="diag"></tbody>
+  </table></div>
+</div></section>
+
+<section class="band alt"><div class="wrap">
+  <h2>Where the shape came from</h2>
+  <p class="mute">Borrowed on purpose. Each idea earns one rule in the code.</p>
+  <div class="lin" id="lin"></div>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>A wardrobe, worn one process at a time</h2>
+  <p>A person switches the whole machine. An agent should not: it needs to act as one identity for one command and change nothing else. <code>daedalus run work -- git push</code> dresses a single process and leaves the machine as it was.</p>
+  <div class="two">
+    <div class="panel"><h3>daedalus switch work</h3><p class="mute">The machine changes: VPN, ssh-agent, Focus, Finder, browser. Guards must verify.</p><pre id="sw"></pre></div>
+    <div class="panel"><h3>daedalus run work -- git push</h3><p class="mute">One process changes. The tunnel guard still applies, as a precondition.</p><pre id="rn"></pre></div>
+  </div>
+</div></section>
+
+<section class="band alt"><div class="wrap">
+  <h2>The journal is evidence: an edited record stops matching its hash, and hiding that means rewriting every record after it</h2>
+  <p class="mute">Each record carries the hash of the one before it. Records hold event names, context names and step ids, never commands or values. The hash here is a short illustrative one; the tool uses SHA-256.</p>
+  <div class="chain" id="chain"></div>
+  <div class="btns"><button id="tamper" type="button">Edit record 2</button><button id="reset" type="button">Restore</button></div>
+  <p id="chainmsg" class="mute"></p>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>What it does not protect against</h2>
+  <ul class="lim">
+    <li>Hidden folders are cosmetic: <code>chflags hidden</code> keeps them out of Finder, not out of reach. Real separation needs an encrypted volume per context.</li>
+    <li>The tunnel check proves routing, not anonymity. It cannot see DNS leaks, WebRTC, or an app bound to a physical interface.</li>
+    <li>Browsers share a machine fingerprint even across Chrome profiles; Safari has no profile isolation here.</li>
+    <li>A hash chain cannot detect removal of its newest records without an outside anchor. <code>daedalus check</code> prints the head hash so you can keep one.</li>
+  </ul>
+</div></section>
+
+<footer class="band alt"><div class="wrap">
+  Source: <code>src/plan.rs</code> holds the step order, <code>src/engine.rs</code> the seal rule, <code>src/journal.rs</code> the chain. Console lines on this page follow the tool's real output format; the scenarios are scripted from its tests.
+</div></footer>
+
+<script>
+{
+const STEPS=[
+ {id:'ssh-flush',tier:'guard',sum:'remove every identity from ssh-agent'},
+ {id:'network',tier:'guard',sum:'reconnect the VPN and prove traffic routes through a tunnel'},
+ {id:'ssh-load',tier:'guard',sum:'load 1 ssh key(s) for work'},
+ {id:'filesystem',tier:'comfort',sum:'show 1 own and hide 1 other private folder; none indexed'},
+ {id:'environment',tier:'comfort',sum:'write 7 variable(s) to active.env'},
+ {id:'focus',tier:'comfort',sum:'run the Shortcut "Focus: Work"'},
+ {id:'terminal',tier:'comfort',sum:'open an iTerm2 window with profile "Work"'},
+ {id:'browser',tier:'comfort',sum:'open Chrome with 1 url(s)'},
+ {id:'enter-hooks',tier:'comfort',sum:'1 enter hook(s) of work'}];
+const SCEN=[
+ {key:'clean',name:'Clean switch',note:'Tunnel appears on the third probe',fail:{},seal:null},
+ {key:'tunnel',name:'Tunnel never comes up',note:'Route still leaves through en0 after 20 tries',fail:{network:'`route -n get 1.1.1.1` did not report "interface: utun" after 20 attempts'},seal:'network'},
+ {key:'agent',name:'Agent will not empty',note:'Old identity still loaded',fail:{'ssh-flush':'`ssh-add -l` exited 0; `ssh-add -l` exits 1 or 2 required'},seal:'ssh-flush'},
+ {key:'browser',name:'Browser fails to open',note:'A comfort step degrades',fail:{browser:'`open -na \'Google Chrome\' …` exited 1'},seal:null}];
+let cur=SCEN[0];
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function outcome(sc){let sealed=false;return STEPS.map(s=>{if(sealed)return 'skip';const f=sc.fail[s.id];if(!f)return 'done';if(s.tier==='guard'){sealed=true;return 'fail'}return 'degr'})}
+const fig=document.getElementById('runway');
+function drawRunway(){
+ const W=fig.clientWidth,H=fig.clientHeight,res=outcome(cur);
+ const L=Math.max(24,W*.04),R=W-Math.max(24,W*.04),ry=H*.52,rh=Math.min(70,H*.36),n=STEPS.length;
+ const xs=STEPS.map((_,i)=>L+60+(R-L-120)*i/(n-1));
+ const col={done:'var(--go)',fail:'var(--nogo)',degr:'var(--amber)',skip:'#33416e'};
+ const gateX=(xs[2]+xs[3])/2;
+ let out=`<rect x="${L}" y="${ry-rh/2}" width="${R-L}" height="${rh}" rx="4" fill="#1a2550"/>`;
+ for(let x=L+20;x<R-30;x+=46)out+=`<rect x="${x}" y="${ry-2}" width="24" height="4" fill="#c9d6ff" opacity=".55"/>`;
+ for(let k=0;k<6;k++)out+=`<rect x="${L+6}" y="${ry-rh/2+6+k*(rh-12)/6}" width="22" height="${(rh-12)/6-4}" fill="#c9d6ff" opacity=".7"/>`;
+ out+=`<rect x="${L}" y="${ry-rh/2-26}" width="${gateX-L}" height="14" rx="3" fill="color-mix(in srgb,var(--sky) 22%,transparent)"/>`;
+ out+=`<text x="${L+8}" y="${ry-rh/2-15}" font-size="13" fill="var(--sky)" font-family="Barlow">guards · go/no-go</text>`;
+ out+=`<text x="${gateX+8}" y="${ry-rh/2-15}" font-size="13" fill="var(--mute)" font-family="Barlow">${W<560?'comforts':'comforts · best effort'}</text>`;
+ out+=`<line x1="${gateX}" x2="${gateX}" y1="${ry-rh/2-30}" y2="${ry+rh/2+8}" stroke="var(--sky)" stroke-dasharray="4 4"/>`;
+ STEPS.forEach((s,i)=>{const c=col[res[i]];const big=s.tier==='guard'?9:6;
+  out+=`<circle cx="${xs[i]}" cy="${ry+rh/2+20}" r="${big}" fill="${c}"${res[i]==='skip'?'':` style="filter:drop-shadow(0 0 6px ${c})"`}/>`;
+  out+=`<text x="${xs[i]}" y="${ry+rh/2+48}" font-size="13" text-anchor="middle" fill="var(--mute)" font-family="IBM Plex Mono">${i+1}</text>`});
+ const stop=res.indexOf('fail'),planeX=stop<0?R-10:xs[stop]-26,lift=stop<0;
+ const py=lift?ry-rh*.55:ry;
+ out+=`<g transform="translate(${planeX},${py}) rotate(${lift?-8:0})"><path d="M-30 0 L18 -3 Q30 0 18 3 Z" fill="var(--ink)"/><path d="M-4 -2 L-14 -22 L-6 -22 L10 -2 Z M-4 2 L-14 22 L-6 22 L10 2 Z" fill="var(--sky)"/><path d="M-28 -1 L-34 -10 L-30 -10 L-22 -1 Z M-28 1 L-34 10 L-30 10 L-22 1 Z" fill="var(--sky)"/></g>`;
+ if(stop>=0)out+=`<text x="${xs[stop]}" y="${ry-rh/2-38}" font-size="14" text-anchor="middle" fill="var(--nogo)" font-family="Barlow" font-weight="600">NO-GO · sealed</text>`;
+ else out+=`<text x="${R-10}" y="${Math.max(16,py-30)}" font-size="14" text-anchor="end" fill="var(--go)" font-family="Barlow" font-weight="600">wheels up · active</text>`;
+ fig.innerHTML=`<svg viewBox="0 0 ${W} ${H}" style="paint-order:stroke">${out}</svg>`;
+}
+const ro=new ResizeObserver(drawRunway);ro.observe(fig);
+function render(){
+ const res=outcome(cur);let lines=[`switch home → work`];
+ STEPS.forEach((s,i)=>{const r=res[i],id=s.id.padEnd(12);
+  if(r!=='skip'&&s.id==='network')lines.push(`<span class="d">  … ${id} ${esc(s.sum)}</span>`);
+  if(r==='done')lines.push(`<span class="g">  ✓</span> ${id} ${esc(s.sum)}`);
+  if(r==='degr')lines.push(`<span class="a">  !</span> ${id} ${esc(cur.fail[s.id])}`);
+  if(r==='fail')lines.push(`<span class="r">  ×</span> ${id} ${esc(cur.fail[s.id])}`);
+  if(r==='skip')lines.push(`<span class="d">  - ${id} skipped (sealed)</span>`)});
+ const v=document.getElementById('verdict');v.className='verdict';
+ if(cur.seal){v.classList.add('bad');lines.push(`<span class="r">× SEALED at ${cur.seal}</span>`,`  ssh-agent was emptied and nothing after ${cur.seal} ran.`);
+  v.innerHTML=`Sealed at ${esc(cur.seal)}. Identities dropped, browser never opened, VPN left as it was. Exit <code>3</code>.`}
+ else if(res.includes('degr')){v.classList.add('warn');lines.push(`<span class="a">! work active; guards verified, but these did not finish: browser</span>`);
+  v.innerHTML='Active. Every guard verified; one comfort step did not finish. Exit <code>1</code>.'}
+ else{lines.push(`<span class="g">✓ work active; network and ssh verified</span>`);v.innerHTML='Active, verified. Exit <code>0</code>.'}
+ document.getElementById('console').innerHTML=lines.join('\n');
+ document.querySelectorAll('#scen button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.k===cur.key));
+ drawRunway();
+}
+document.getElementById('scen').innerHTML=SCEN.map(s=>`<button type="button" data-k="${s.key}" aria-pressed="false">${esc(s.name)}<small>${esc(s.note)}</small></button>`).join('');
+document.getElementById('scen').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;cur=SCEN.find(s=>s.key===b.dataset.k);render()});
+render();
+
+const DIAG=[
+ ['Config reader','Searched for the literal key vpn.server in nested YAML; returned empty for every key','Strict TOML; unknown keys are errors; require_tunnel has no default'],
+ ['VPN step','Empty server printed a warning and returned success','Network is a guard; the tunnel must verify or the switch seals'],
+ ['Success','Logged whenever the script reached its end','Only when every guard check holds; comforts report as degraded'],
+ ['ssh','Added keys, never removed the last identity\'s','Agent emptied first; only the new identity loads, after the tunnel'],
+ ['iTerm profile','Opened a window with the default profile','create window with profile "Work"'],
+ ['Spotlight','mdutil -i off on folders (it works on volumes)','.metadata_never_index in each private folder'],
+ ['Emergency kill','Disconnected the VPN and ran lsregister -kill','seal: drop identities, quit browsers, clear clipboard; VPN stays up'],
+ ['Status','Read the last log line','Re-runs the network and ssh checks now']];
+document.getElementById('diag').innerHTML=DIAG.map(r=>`<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td><td>${esc(r[2])}</td></tr>`).join('');
+
+const LIN=[
+ ['Mission Control\'s go/no-go poll','Each controller answers for one system; a single no-go holds the launch.','Guards vote. ssh-flush, network and ssh-load each must say go, and no later step can override them.'],
+ ['Challenger, 1986: normalization of deviance','Diane Vaughan\'s account: each tolerated anomaly made the next one easier to accept.','The shell had a || true, a "non-fatal" and a return 0 at every risky step. The rewrite has one exception path, named and tested: comfort steps.'],
+ ['Abort modes, not reversal','A failing ascent moves to a predefined safe state; it does not fly backwards.','A failed guard seals: empty the agent, run nothing further. It never half-restores the previous identity.'],
+ ['Plan before apply','Infrastructure tools print the change set before making it.','daedalus plan prints every command of a switch and changes nothing. The plan is a pure value the tests assert on.'],
+ ['Reconcile, don\'t remember','Controllers compare desired state with observed state and report drift.','daedalus status re-runs the checks instead of trusting the journal.'],
+ ['Parse, don\'t validate','Turn input into a type that cannot hold invalid states.','A misspelled guard key is a load error with the correct spelling, not a silently disabled check.']];
+document.getElementById('lin').innerHTML=LIN.map(r=>`<div><div><h3>${esc(r[0])}</h3><div class="src">${esc(r[1])}</div></div><div class="here">${esc(r[2])}</div></div>`).join('');
+
+document.getElementById('sw').innerHTML=[
+ '<span class="g">machine</span>  VPN reconnect, tunnel proven','<span class="g">machine</span>  ssh-agent: emptied, then work key','<span class="g">machine</span>  Finder flags, Focus, iTerm, browser','<span class="g">shells</span>   active.env: DAEDALUS_CONTEXT=work','         GIT_AUTHOR_NAME, GIT_COMMITTER_EMAIL …'].join('\n');
+document.getElementById('rn').innerHTML=[
+ '<span class="d">check</span>    route → utun? else refuse, exit 3','<span class="g">set</span>      DAEDALUS_CONTEXT=work','<span class="g">set</span>      GIT_AUTHOR_* / GIT_COMMITTER_*','<span class="g">set</span>      GIT_SSH_COMMAND=ssh -o IdentitiesOnly=yes','         -o IdentityAgent=none -i work_ed25519','<span class="r">unset</span>    SSH_AUTH_SOCK','<span class="d">then</span>     exec git push   (its exit code is yours)'].join('\n');
+
+const BASE=[['SWITCH_BEGIN','from=home'],['STEP_DONE','step=ssh-flush'],['STEP_DONE','step=network'],['STEP_DONE','step=ssh-load'],['SWITCH_ACTIVE','']];
+let recs=BASE.map(r=>r.slice());let edited=false;
+function h(s){let x=2166136261;for(let i=0;i<s.length;i++){x^=s.charCodeAt(i);x=Math.imul(x,16777619)>>>0}return x.toString(16).padStart(8,'0')}
+function chain(){
+ let prev='00000000',stored=[];BASE.forEach((r,i)=>{const hh=h(i+'|'+r[0]+'|'+r[1]+'|'+prev);stored.push(hh);prev=hh});
+ let p='00000000',stop=-1;
+ document.getElementById('chain').innerHTML=recs.map((r,i)=>{const calc=h(i+'|'+r[0]+'|'+r[1]+'|'+p);p=stored[i];
+  if(stop<0&&calc!==stored[i])stop=i;
+  const cls=stop<0?'ok':stop===i?'broken':'';
+  const note=stop===i?`<br>✗ recomputes to ${calc}`:stop>=0?'<br>not reached: verify stops at the first break':'';
+  return `<div class="rec ${cls}"><b>#${i} ${esc(r[0])}</b>${esc(r[1]||'·')}<br>prev ${i?stored[i-1]:'00000000'}<br>hash ${stored[i]}${note}</div>`}).join('');
+ document.getElementById('chainmsg').textContent=edited?'log --verify: line 3: contents do not match their hash (record altered)':'log --verify: 5 records, chain intact';
+}
+document.getElementById('tamper').addEventListener('click',()=>{recs[2]=['STEP_DONE','step=browser'];edited=true;chain()});
+document.getElementById('reset').addEventListener('click',()=>{recs=BASE.map(r=>r.slice());edited=false;chain()});
+chain();
+}
+</script>
