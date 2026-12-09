@@ -1,0 +1,40 @@
+# Example context. Real contexts live in ~/.config/daedalus-switch/contexts/,
+# never in this repository: a context file links an identity to its accounts.
+
+name = "work"
+description = "client security work"
+
+[network]
+# No default on purpose: say whether this identity may ever touch the open internet.
+require_tunnel = true
+connect = ["protonvpn", "connect", "--servername", "CH#1"]
+disconnect = ["protonvpn", "disconnect"]
+# Optional second opinion from the VPN client itself.
+verify = { argv = ["protonvpn", "status"], expect = "Connected" }
+
+[ssh]
+# The agent is emptied, then only these are loaded.
+keys = ["~/.ssh/work_ed25519"]
+
+[env]
+WORK_CONTEXT = "security"
+
+[terminal]
+iterm_profile = "Work"
+
+[browser]
+app = "chrome"
+chrome_profile = "Profile 2"
+urls = ["https://example.com/dashboard"]
+
+[focus]
+# Make a Shortcut with one action, "Set Focus → Work", and name it this.
+shortcut = "Focus: Work"
+
+[filesystem]
+private = ["~/Contexts/work"]
+
+[hooks]
+# No shell; placeholders {context} and {home}.
+on_leave = [["contextsynapse", "--export", "{home}/Contexts/work/.cognitive.json", "--user", "{context}"]]
+on_enter = [["contextsynapse", "--import", "{home}/Contexts/work/.cognitive.json", "--user", "{context}"]]

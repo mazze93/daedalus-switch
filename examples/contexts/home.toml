@@ -1,0 +1,21 @@
+# Example context: no VPN, no ssh identity. Switching here still empties the agent
+# if the previous context loaded keys, and still disconnects that context's VPN.
+
+name = "home"
+description = "everyday, direct connection"
+
+[network]
+require_tunnel = false
+disconnect = ["protonvpn", "disconnect"]
+
+[ssh]
+keys = []
+
+[browser]
+app = "safari"
+
+[focus]
+shortcut = "Focus: Personal"
+
+[filesystem]
+private = ["~/Contexts/home"]
