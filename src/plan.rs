@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Commercial
+// Copyright (c) 2026 Mazze LeCzzare Frazer
+
 //! Pure planning: (catalog, origin, target) → an ordered list of steps.
 //!
 //! Nothing in this module touches the machine. A plan is a value: `daedalus plan` prints

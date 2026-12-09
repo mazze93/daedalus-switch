@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Commercial
+// Copyright (c) 2026 Mazze LeCzzare Frazer
+
 //! The only place a plan becomes effects.
 //!
 //! Rules, in full:

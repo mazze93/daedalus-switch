@@ -199,4 +199,6 @@ unverified tunnel never opens the browser or loads keys; argv never reaches the 
 
 ## License
 
-[Apache-2.0](LICENSE).
+Dual-licensed: [AGPL-3.0-only](LICENSE) **or** a commercial license from the copyright
+holder. See [LICENSING.md](LICENSING.md) for the terms, the earlier Apache-2.0 versions
+(up to `275892a`) and the rules for contributions.

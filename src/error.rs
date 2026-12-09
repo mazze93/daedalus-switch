@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Commercial
+// Copyright (c) 2026 Mazze LeCzzare Frazer
+
 //! One error type for everything that stops a command before it can do its job.
 //!
 //! Step failures during a switch are *not* errors: they are outcomes, recorded in the

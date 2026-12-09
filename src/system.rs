@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Commercial
+// Copyright (c) 2026 Mazze LeCzzare Frazer
+
 //! The machine, as seen by daedalus: run a program, read/write a file, tell the time, wait.
 //!
 //! Every side effect of a switch goes through this trait. `Host` is the real Mac;

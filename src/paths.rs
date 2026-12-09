@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Commercial
+// Copyright (c) 2026 Mazze LeCzzare Frazer
+
 //! Where things live. Everything daedalus writes is under one private root, which is
 //! deliberately *not* `~/.daedalus` (that path belongs to the cert-audit-renewal install).
 //!

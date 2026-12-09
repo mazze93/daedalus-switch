@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Commercial
+// Copyright (c) 2026 Mazze LeCzzare Frazer
+
 //! `state.json`: what daedalus believes is true right now. Written atomically, mode 600.
 //!
 //! This is a claim, not a fact. `daedalus status` re-verifies an `Active` claim against

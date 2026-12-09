@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Commercial
+// Copyright (c) 2026 Mazze LeCzzare Frazer
+
 //! Context files: one TOML file per identity, `contexts/<name>.toml`.
 //!
 //! The schema is strict on purpose. Unknown keys are errors (a typo must never turn a

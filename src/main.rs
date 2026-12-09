@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Commercial
+// Copyright (c) 2026 Mazze LeCzzare Frazer
+
 //! daedalus — switch identity contexts in one command, and refuse to call it done until
 //! the network and ssh postconditions are verified.
 //!

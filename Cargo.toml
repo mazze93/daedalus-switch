@@ -3,7 +3,7 @@ name = "daedalus-switch"
 version = "0.3.0"
 edition = "2024"
 rust-version = "1.89"
-license = "Apache-2.0"
+license = "AGPL-3.0-only OR LicenseRef-Commercial"
 description = "Switch between identity contexts in one command, and refuse to call it done until the network and ssh postconditions are verified."
 publish = false
 

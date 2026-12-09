@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Commercial
+// Copyright (c) 2026 Mazze LeCzzare Frazer
+
 //! Append-only, hash-chained journal (`journal.jsonl`).
 //!
 //! Each record carries the hash of the one before it, so editing or deleting any record

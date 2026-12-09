@@ -29,3 +29,9 @@ opening and `seal` revoking aegis sessions) are designed, not started.
 - 13:45Z DECISION `aegis` fails closed for `run` until phase 2 — WHY declaring the intent now must not open anything — UNDO n/a — STATE done
 - 13:45Z DECISION proof = `/usr/bin/ssh-keygen -Y sign` over stdin, after the `.pub` is checked to be `sk-`; signature not kept or verified — WHY a FIDO key will not sign without presence; absolute SIP path; an ordinary key would sign silently. Limit: `-O no-touch-required` keys are invisible in `.pub` (documented) — UNDO n/a — STATE done; refusal paths smoke-tested; a real touch is untested (no sk key in the sandbox)
 - 13:45Z DECISION `System::exec_input` added for stdin — WHY signing needs a message; a file would need a remove op and leave residue — UNDO revert — STATE done
+
+## Licensing, mazze request 13:40Z ("the more protected dual license")
+
+- 13:50Z DECISION AGPL-3.0-only OR commercial (LicenseRef-Commercial), replacing Apache-2.0 — WHY "more protected" = copyleft with a paid exception only the holder can grant; MIT OR Apache-2.0 is the permissive dual. `-only` keeps future license versions in mazze's hands. Sole human author verified (`git log`); all 30 deps MIT/Apache/Unlicense/Unicode-3.0, compatible with AGPL — UNDO revert the commit; Apache grants up to 275892a stand regardless — STATE done
+- 13:50Z DECISION full AGPL text in `LICENSE` (canonical gnu.org text, 661 lines / 34523 bytes, sha256 0d96a4ff…abcb0), terms in `LICENSING.md` — WHY GitHub detects the license from `LICENSE`; the commercial license is a separate signed agreement, so no commercial terms were drafted — UNDO n/a — STATE done
+- 13:50Z DECISION outside PRs need a written contributor agreement — WHY dual licensing requires the holder to own every line; DCO does not grant relicensing — UNDO edit LICENSING.md — STATE done; no CLA text exists yet
